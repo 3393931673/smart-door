@@ -94,6 +94,7 @@ jobs:
             echo "产物无变化，跳过提交"
           else
             git commit -m "release: 固件 ${{ steps.ver.outputs.version }}（自动编译发布）"
+            git pull --rebase origin main
             git push
           fi
 
