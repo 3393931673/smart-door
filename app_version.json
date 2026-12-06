@@ -1,16 +1,12 @@
 {
-  "version": "1.0.9",
+  "version": "1.1.0",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：fix(app): CI 增加 cap sync 生成 assets/public；App 升至 v1.0.9
+  "notes": "自动编译发布：feat(app): v1.1.0 首页常驻显示版本号；设置页去掉无用的下载固件按钮
 
-根因：app/android/.gitignore 忽略了 assets/，而 CI 从未跑 cap sync，
-导致打包进 apk 的 assets/public/ 为空，WebView 加载 https://localhost
-被拒（ERR_CONNECTION_REFUSED），App 打不开。
-
-修复：
-- build-app.yml 在 npm install 后新增 npx cap sync android（带产物校验）
-- 提交 door_app/ web 源，作为 cap sync 的输入
-- 版本 1.0.8 -> 1.0.9（build.gradle + door_app/index.html + app/index.html）
-- .gitignore 忽略 app/node_modules/",
+- 首页 mainView 底部新增 App 版本号常驻显示（App v1.1.0）
+- 设置页「OTA 固件」卡片去掉「下载固件」按钮（下载到手机无意义），
+  保留服务器最新固件版本/日期展示，文案改为 GitHub 云端编译发布说明
+- 清理 loadOtaFileCard 中按钮逻辑及 otaFileDownloadBtn 事件绑定
+- 版本 1.0.9 -> 1.1.0（build.gradle + app/index.html + door_app/index.html）",
   "release_date": "2026-12-06"
 }
