@@ -1,6 +1,6 @@
 {
   "version": "3.8.4",
   "file": "firmware.bin",
-  "notes": "首次自动编译发布中；GitHub Actions 编译完成后 firmware.bin 将自动出现在本仓库根目录，届时设备可 OTA 升级。",
+  "notes": "自动编译发布：fix: 适配 ESP-IDF v5.2（esp_crc32_le->esp_rom_crc32_le）；提交 capacitor-cordova-android-plugins 使 CI 可直接编译 App",
   "release_date": "2026-12-06"
 }
