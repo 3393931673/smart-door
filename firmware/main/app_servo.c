@@ -66,7 +66,7 @@ typedef enum {
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.3"
+#define APP_FW_VERSION         "V3.8.4"
 
 typedef struct {
     servo_cmd_type_t type;
