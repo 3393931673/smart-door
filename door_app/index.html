@@ -1,0 +1,1175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="智能门禁">
+<title>智能门禁</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(circle at top, #1e3a8a 0, #0f172a 55%, #020617 100%);
+    color: #e5e7eb; padding: 28px 18px calc(24px + env(safe-area-inset-bottom));
+  }
+  button, input { font: inherit; }
+  header { max-width: 460px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; }
+  h1 { font-size: 22px; margin: 0; font-weight: 650; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  .header-actions { display: flex; gap: 8px; align-items: center; }
+  .icon-btn {
+    border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.08);
+    color: #e5e7eb; border-radius: 12px; padding: 8px 12px; font-size: 14px;
+  }
+  .gear-btn { width: 42px; height: 42px; padding: 9px; }
+  .gear-btn svg { display: block; width: 100%; height: 100%; }
+  .sub { color: #94a3b8; font-size: 13px; margin: 10px auto 0; text-align: center; }
+  #mainView { min-height: calc(100vh - 76px); display: flex; flex-direction: column; }
+  .door-wrap { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; width: 100%; }
+  #openBtn {
+    width: min(66vw, 250px); height: min(66vw, 250px); border-radius: 50%;
+    border: 1px solid rgba(255,255,255,.28);
+    background: linear-gradient(145deg, #38bdf8, #2563eb 60%, #1d4ed8);
+    color: white; font-size: 34px; font-weight: 700; letter-spacing: 4px;
+    box-shadow: 0 20px 55px rgba(37,99,235,.45), inset 0 2px 8px rgba(255,255,255,.35);
+    transition: transform .12s ease, filter .12s ease;
+  }
+  #openBtn:active { transform: scale(.94); filter: brightness(.88); }
+  #openBtn:disabled { opacity: .65; }
+  .status { min-height: 26px; margin-top: 22px; font-size: 15px; color: #bae6fd; text-align: center; line-height: 1.6; }
+  .error { color: #fecaca !important; }
+  .card {
+    width: 100%; max-width: 460px; margin: 18px auto 0;
+    background: rgba(15,23,42,.72); border: 1px solid rgba(255,255,255,.12);
+    border-radius: 18px; padding: 16px;
+  }
+  .card summary { cursor: pointer; color: #cbd5e1; font-size: 15px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .cmd-btn {
+    border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.08);
+    color: #e5e7eb; border-radius: 12px; padding: 12px 8px; font-size: 14px;
+  }
+  .cmd-btn:active { background: rgba(56,189,248,.25); }
+  .danger { color: #fecaca; border-color: rgba(248,113,113,.35); }
+  label { display: block; color: #94a3b8; font-size: 13px; margin: 14px 0 6px; }
+  input {
+    width: 100%; padding: 13px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.18);
+    background: rgba(2,6,23,.7); color: #f8fafc; font-size: 16px;
+  }
+  .save-btn {
+    width: 100%; margin-top: 18px; padding: 13px; border: 0; border-radius: 12px;
+    background: #2563eb; color: white; font-size: 16px; font-weight: 600;
+  }
+  .save-btn:disabled, .cmd-btn:disabled { opacity: .55; }
+  .secondary-btn { background: rgba(255,255,255,.1); }
+  .tip { color: #64748b; font-size: 12px; line-height: 1.7; margin: 16px auto 0; text-align: center; max-width: 460px; }
+  dialog {
+    width: min(92vw, 420px); border: 1px solid rgba(255,255,255,.14);
+    border-radius: 18px; background: #0f172a; color: #e5e7eb; padding: 20px;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.65); }
+  [hidden] { display: none !important; }
+  .fp-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 2px; border-bottom: 1px solid rgba(255,255,255,.08);
+  }
+  .fp-row:last-child { border-bottom: 0; }
+  .fp-row .fp-name { font-size: 15px; color: #e5e7eb; word-break: break-all; }
+  .fp-row .fp-del { padding: 8px 14px; font-size: 13px; }
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 14px;
+    color: #9ca3af;
+  }
+  .info-row b {
+    color: #f3f4f6;
+    font-weight: 600;
+    font-size: 15px;
+    word-break: break-all;
+    text-align: right;
+  }
+  .diag-list { margin-top: 12px; max-height: 340px; overflow-y: auto; }
+  .diag-item { padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 13px; line-height: 1.55; }
+  .diag-item:last-child { border-bottom: 0; }
+  .diag-meta { color: #94a3b8; font-size: 12px; }
+  .diag-msg { color: #e5e7eb; word-break: break-all; }
+  .diag-E { color: #fca5a5; }
+  .diag-W { color: #fcd34d; }
+  .diag-I { color: #93c5fd; }
+</style>
+</head>
+<body>
+<div id="mainView">
+  <header>
+    <h1>智能门禁</h1>
+    <div class="header-actions">
+      <button class="icon-btn" id="installBtn" hidden>安装</button>
+      <button class="icon-btn" id="connectionBtn">连接</button>
+      <button class="icon-btn gear-btn" id="gearBtn" aria-label="舵机设置" title="舵机设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.12.38.35.72.6 1 .3.25.68.38 1.1.4h.09v4h-.09A1.7 1.7 0 0 0 19.4 15z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+  <p class="sub" id="deviceLabel">ESP32-C3 · ZW101 指纹门禁</p>
+
+  <div class="door-wrap">
+    <button id="openBtn">开门</button>
+    <div class="status" id="status">点击按钮，远程开门</div>
+  </div>
+
+  <p class="tip">私钥只保存在本机浏览器；设置密码不保存在 App。指纹管理在齿轮 → 密码验证后的设置页。</p>
+</div>
+
+<div id="configView" hidden>
+  <header>
+    <button class="icon-btn" id="backBtn">← 返回</button>
+    <h1>舵机设置</h1>
+    <span style="width:64px;"></span>
+  </header>
+  <div class="card">
+    <h2>开门参数</h2>
+    <p class="sub" style="text-align:left;margin:0;">参数由单片机校验并保存，重启后仍然有效。</p>
+    <label for="angleInput">开门角度（0～180°）</label>
+    <input id="angleInput" type="number" inputmode="numeric" placeholder="例如 90">
+    <label for="holdInput">保持时间（1～60 秒）</label>
+    <input id="holdInput" type="number" inputmode="numeric" placeholder="例如 5">
+    <button class="save-btn" id="saveConfigBtn">保存到单片机</button>
+  </div>
+  <div class="card">
+    <h2>设备信息</h2>
+    <div class="info-row"><span>固件版本</span><b id="infoFw">--</b></div>
+    <div class="info-row"><span>硬件号</span><b id="infoHw">--</b></div>
+    <div class="info-row"><span>芯片 / MAC</span><b id="infoChip">--</b></div>
+    <div class="info-row" style="border-bottom:none;"><span>指纹数量</span><b id="infoFp">--</b></div>
+    <button class="cmd-btn" id="infoRefreshBtn" style="width:100%;">读取设备信息</button>
+    <div class="status" id="infoStatus"></div>
+  </div>
+  <div class="card">
+    <h2>固件升级</h2>
+    <div class="info-row"><span>当前固件</span><b id="otaCurrent">--</b></div>
+    <div class="info-row" id="otaNewRow" hidden><span>可用新固件</span><b id="otaNew">--</b></div>
+    <p class="tip" id="otaNotes" style="text-align:left;margin:8px 0 0;" hidden></p>
+    <button class="save-btn secondary-btn" id="otaCheckBtn">检查更新</button>
+    <button class="save-btn" id="otaUpgradeBtn" hidden>立即升级</button>
+    <div class="status" id="otaStatus"></div>
+  </div>
+  <div class="card">
+    <h2>管理员诊断</h2>
+    <p class="sub" style="text-align:left;margin:0;">仅设置密码验证后可见；严重错误会同时发飞书机器人。</p>
+    <div class="info-row"><span>重启原因</span><b id="diagReset">--</b></div>
+    <div class="info-row"><span>运行时长</span><b id="diagUptime">--</b></div>
+    <div class="info-row"><span>诊断支持</span><b id="diagSupport">--</b></div>
+    <div class="grid">
+      <button class="cmd-btn" id="diagRefreshBtn">拉取最近日志</button>
+      <button class="cmd-btn" id="diagPrevBtn" disabled>上一页</button>
+      <button class="cmd-btn" id="diagNextBtn" disabled>下一页</button>
+    </div>
+    <div id="diagList" class="diag-list"></div>
+    <div class="status" id="diagStatus"></div>
+    <label for="webhookInput">飞书机器人 Webhook</label>
+    <input id="webhookInput" type="password" placeholder="已保存 / 未设置（不显示完整地址）" autocomplete="off">
+    <div class="grid">
+      <button class="cmd-btn" id="webhookSaveBtn">保存到设备</button>
+      <button class="cmd-btn" id="webhookTestBtn">发送测试消息</button>
+    </div>
+    <div class="status" id="webhookStatus"></div>
+  </div>
+  <div class="card">
+    <h2>指纹管理</h2>
+    <p class="sub" style="text-align:left;margin:0;">当前已录入：<span id="fpCount">--</span> 枚</p>
+    <button class="save-btn" id="fpAddBtn">＋ 添加指纹</button>
+    <div id="fpList"></div>
+    <div class="grid" style="margin-top:12px;">
+      <button class="cmd-btn" id="fpRefreshBtn">刷新列表</button>
+      <button class="cmd-btn danger" id="fpClearBtn">清空指纹</button>
+    </div>
+    <p class="tip" style="text-align:left;">添加指纹时先输入名称，再按提示放同一根手指 5～10 次，录得更全面、识别更稳。</p>
+    <div class="status" id="fpStatus"></div>
+  </div>
+  <div class="card">
+    <h2>修改设置密码</h2>
+    <label for="newPasswordInput">新密码（4～16 位数字）</label>
+    <input id="newPasswordInput" type="password" inputmode="numeric" autocomplete="new-password" placeholder="留空则不修改">
+    <button class="save-btn secondary-btn" id="changePasswordBtn">修改密码</button>
+  </div>
+  <div class="card">
+    <h2>OTA 固件</h2>
+    <div class="info-row"><span>最新固件</span><b id="otaFileVersion">--</b></div>
+    <div class="info-row" style="border-bottom:none;"><span>发布日期</span><b id="otaFileDate">--</b></div>
+    <button class="save-btn secondary-btn" id="otaFileDownloadBtn" disabled>暂无固件</button>
+    <p class="tip" id="otaFileTip" style="text-align:left;">固件由飞书云盘「OTA固件」目录发布；设备升级也从这里下载。</p>
+  </div>
+  <div class="status" id="configStatus"></div>
+</div>
+
+<div id="addFpView" hidden>
+  <header>
+    <button class="icon-btn" id="addFpBackBtn">← 返回</button>
+    <h1>添加指纹</h1>
+    <span style="width:64px;"></span>
+  </header>
+  <div class="card">
+    <h2>第 1 步：给指纹起名</h2>
+    <p class="sub" style="text-align:left;margin:0;">起好名字后点“开始录入”，再按提示放同一根手指 5～10 次。</p>
+    <label for="fpNameInput">指纹名称</label>
+    <input id="fpNameInput" maxlength="16" placeholder="例如：爸爸左手拇指">
+    <button class="save-btn" id="fpNameOkBtn">开始录入</button>
+  </div>
+  <div class="card" id="fpEnrollPanel" hidden>
+    <h2>第 2 步：录入中</h2>
+    <p class="sub" style="text-align:left;margin:0;">请照串口提示操作：放手指 → 拿开，重复 5～10 次（最多等 4 分钟）。</p>
+    <div class="status" id="fpEnrollStatus"></div>
+  </div>
+</div>
+
+<dialog id="passwordDialog">  <h2>输入设置密码</h2>
+  <p class="sub" style="text-align:left;margin:0;">密码由单片机验证。</p>
+  <label for="passwordInput">设置密码</label>
+  <input id="passwordInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="请输入密码">
+  <div class="status" id="authStatus"></div>
+  <div class="grid">
+    <button class="cmd-btn" id="cancelAuthBtn">取消</button>
+    <button class="cmd-btn" id="authBtn">验证并进入</button>
+  </div>
+</dialog>
+
+<dialog id="connectionDialog">
+  <h2>连接设置</h2>
+  <p class="sub" style="text-align:left;margin:0;">与固件 main/app_config.h 中的配置保持一致</p>
+  <label for="uidInput">巴法云私钥（APP_BEMFA_CLIENT_ID）</label>
+  <input id="uidInput" placeholder="32 位巴法云私钥" autocomplete="off">
+  <label for="topicInput">控制主题（APP_BEMFA_TOPIC）</label>
+  <input id="topicInput" placeholder="servo002" autocomplete="off">
+  <p class="tip" style="text-align:left;">门状态和指纹结果都从“控制主题”本身返回，无需另填主题。</p>
+  <button class="save-btn" id="saveConnectionBtn">保存</button>
+</dialog>
+
+<dialog id="appUpdateDialog">
+  <h2>发现新版本</h2>
+  <p class="sub" style="text-align:left;margin:0;" id="appUpdateText">检测到新版本，是否更新？</p>
+  <div class="info-row"><span>当前版本</span><b id="appUpdateCurrent">--</b></div>
+  <div class="info-row" style="border-bottom:none;"><span>最新版本</span><b id="appUpdateLatest">--</b></div>
+  <div class="grid">
+    <button class="cmd-btn" id="appUpdateLaterBtn">暂不更新</button>
+    <button class="save-btn" id="appUpdateNowBtn">立即更新</button>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const connectionDialog = $('connectionDialog');
+const passwordDialog = $('passwordDialog');
+const openBtn = $('openBtn');
+const statusEl = $('status');
+let sessionPassword = '';
+
+/* OTA 版本清单：与固件 APP_OTA_FIRMWARE_URL 放在同一目录。
+   只有服务器上同时存在 version.json 和 firmware.bin，且版本比设备新时，
+   升级页才显示“立即升级”。 */
+const OTA_BASE_URL = 'https://cdn.jsdelivr.net/gh/3393931673/smart-door@main';
+const OTA_MANIFEST_URL = OTA_BASE_URL + '/version.json';
+const OTA_FIRMWARE_URL = OTA_BASE_URL + '/firmware.bin';
+/* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
+const APP_VERSION = '1.0.9';
+/* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
+const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
+let appUpdateInfo = null;
+/* 远程诊断：设备把日志发到 servo004，页面按 req 匹配一页 JSON */
+const DIAG_TOPIC = 'servo004';
+let lastDeviceInfo = null;
+let diagPage = 0;
+let diagTotalPages = 0;
+let diagPollTimer = null;
+
+function uid() { return localStorage.getItem('door_uid') || ''; }
+function topic() {
+  let t = localStorage.getItem('door_topic') || 'servo002';
+  /* 旧版本默认存成了 servo001（那是另一台设备的主题），自动迁移到门禁的 servo002 */
+  if (t === 'servo001') {
+    t = 'servo002';
+    localStorage.setItem('door_topic', t);
+  }
+  return t;
+}
+function refreshLabel() {
+  $('deviceLabel').textContent = uid() ? ('控制主题：' + topic()) : '请先点“连接”填写巴法云私钥';
+}
+function setMessage(element, text, isError) {
+  element.textContent = text;
+  element.classList.toggle('error', !!isError);
+}
+function showStatus(text, isError) { setMessage(statusEl, text, isError); }
+function requireConnection() {
+  if (uid()) return true;
+  connectionDialog.showModal();
+  return false;
+}
+function requestId() {
+  return Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
+}
+function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+function httpUrl(url) {
+  return url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+}
+async function httpGetText(url) {
+  const target = httpUrl(url);
+  if (window.Capacitor?.Plugins?.CapacitorHttp) {
+    const res = await Capacitor.Plugins.CapacitorHttp.get({
+      url: target,
+      headers: { 'Cache-Control': 'no-cache' }
+    });
+    if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+    return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+  }
+  const res = await fetch(target, { cache: 'no-store' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await res.text();
+}
+async function httpHead(url) {
+  const target = httpUrl(url);
+  if (window.Capacitor?.Plugins?.CapacitorHttp) {
+    const res = await Capacitor.Plugins.CapacitorHttp.request({ url: target, method: 'HEAD' });
+    return res.status;
+  }
+  const res = await fetch(target, { method: 'HEAD', cache: 'no-store' });
+  return res.status;
+}
+function versionParts(v) {
+  return String(v || '').replace(/^v/i, '').split(/[^0-9]+/).filter(Boolean).map(Number);
+}
+function isNewerVersion(remote, current) {
+  const a = versionParts(remote), b = versionParts(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0, y = b[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+}
+
+/* ===== App 自动检查更新 ===== */
+function appUpdateDownloadUrl() {
+  if (appUpdateInfo && appUpdateInfo.url) return appUpdateInfo.url;
+  const file = (appUpdateInfo && appUpdateInfo.file) || 'smartdoor-latest.apk';
+  return OTA_BASE_URL + '/' + file;
+}
+
+async function checkAppUpdate(manual) {
+  try {
+    const text = await httpGetText(APP_UPDATE_MANIFEST_URL);
+    const info = JSON.parse(text);
+    if (!info || !info.version) return;
+    if (!isNewerVersion(info.version, APP_VERSION)) {
+      if (manual) alert('当前已是最新版本 v' + APP_VERSION);
+      return;
+    }
+    appUpdateInfo = info;
+    $('appUpdateCurrent').textContent = 'v' + APP_VERSION;
+    $('appUpdateLatest').textContent = 'v' + String(info.version).replace(/^v/i, '');
+    $('appUpdateText').textContent = info.notes || '检测到新版本，是否更新？';
+    if (!$('appUpdateDialog').open) $('appUpdateDialog').showModal();
+  } catch (e) {
+    if (manual) alert('检查更新失败，请检查手机网络');
+  }
+}
+
+function openAppUpdate() {
+  const url = appUpdateDownloadUrl();
+  if (window.DoorNative && window.DoorNative.downloadAndInstall) {
+    $('appUpdateText').textContent = '正在下载更新，完成后会自动打开安装界面…';
+    $('appUpdateNowBtn').disabled = true;
+    window.DoorNative.downloadAndInstall(url);
+    return;
+  }
+  $('appUpdateDialog').close();
+  window.open(url, '_blank');
+}
+
+async function sendRaw(msg) {
+  const url = 'https://apis.bemfa.com/va/sendMessage?uid=' + encodeURIComponent(uid()) +
+              '&topic=' + encodeURIComponent(topic()) + '&type=1&msg=' + encodeURIComponent(msg);
+  await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+}
+
+async function send(msg, label) {
+  if (!requireConnection()) return;
+  showStatus(label + '：发送中…', false);
+  openBtn.disabled = true;
+  try {
+    await sendRaw(msg);
+    showStatus(label + '：指令已发送', false);
+  } catch (e) {
+    showStatus(label + '：网络发送失败，请检查手机网络', true);
+  } finally {
+    setTimeout(() => { openBtn.disabled = false; }, 600);
+  }
+}
+
+/* App 只发送并等待结果；密码和参数的正确性全部由单片机判断。
+   巴法云偶尔约 30 秒后才显示设备回复，因此等待 60 秒，每 2 秒查询一次。 */
+async function requestDevice(command, id, onWait) {
+  await sendRaw(command + ':' + id);
+  const startedAt = Date.now();
+  const deadline = startedAt + 60000;
+  while (Date.now() < deadline) {
+    await delay(2000);
+    if (onWait) onWait(Math.floor((Date.now() - startedAt) / 1000));
+    const msgs = await fetchMessages();
+    for (const text of msgs) {
+      const parts = String(text).split(':');
+      if (parts[1] === id) return parts;
+    }
+  }
+  throw new Error('等待 60 秒仍未收到单片机回复（' + (lastFetchInfo || '无回复') + '），请重试');
+}
+
+/*
+ * 从上报主题读取最新消息。
+ * 已实测：巴法云 getmsg 在现有消息少于 num 时会返回 data:null，
+ * 所以固定 num=1；否则设备唯一的一条 AUTH_OK 也会被误判为“0条”。
+ * 调试信息记录在 lastFetchInfo 里，收不到回复时直接显示给用户看。
+ */
+let lastFetchInfo = '';
+
+async function fetchMessages() {
+  const out = [];
+  /* 固件把“设备→App”的上报（状态/密码回执/指纹结果）统一发到 servo003；
+     控制主题(servo002) 只用于 App→设备 下发，设备订阅它，所以不读它避免自收自发。 */
+  const topics = ['servo003'];
+  if (topic() !== 'servo003') topics.push(topic());
+  const notes = [];
+  for (const t of topics) {
+    try {
+      const url = 'https://apis.bemfa.com/va/getmsg?uid=' + encodeURIComponent(uid()) +
+                  '&topic=' + encodeURIComponent(t) + '&type=1&num=1&_=' + Date.now();
+      const res = await fetch(url, { cache: 'no-store' });
+      const j = await res.json();
+      if (j.code === 0) {
+        const arr = Array.isArray(j.data) ? j.data : [];
+        arr.forEach((d) => { if (d && d.msg) out.push(d.msg); });
+        notes.push(t + '=' + arr.length + '条');
+      } else {
+        notes.push(t + '(code=' + j.code + ')');
+      }
+    } catch (e) {
+      notes.push(t + '(网络错误)');
+    }
+  }
+  lastFetchInfo = '上报主题读取：' + notes.join('，') +
+                  (out.length ? '；最新：' + String(out[out.length - 1]).slice(0, 100) : '；暂无消息');
+  return out;
+}
+
+/* 读取指定主题的最新一条消息（诊断日志专用） */
+async function fetchTopic(topicName) {
+  const out = [];
+  try {
+    const url = 'https://apis.bemfa.com/va/getmsg?uid=' + encodeURIComponent(uid()) +
+                '&topic=' + encodeURIComponent(topicName) + '&type=1&num=1&_=' + Date.now();
+    const res = await fetch(url, { cache: 'no-store' });
+    const j = await res.json();
+    if (j.code === 0 && Array.isArray(j.data)) {
+      j.data.forEach((d) => { if (d && d.msg) out.push(d.msg); });
+    }
+  } catch (e) { /* 网络失败时返回空，调用方显示提示 */ }
+  return out;
+}
+
+/* 开门后轮询控制主题，给用户“门已打开/已关闭”的可视化确认；收不到也不报错。 */
+async function pollDoorStatus() {
+  if (!uid()) return;
+  const deadline = Date.now() + 9000;
+  let openedShown = false;
+  while (Date.now() < deadline) {
+    await delay(900);
+    const msgs = await fetchMessages();
+    for (const text of msgs) {
+      let obj = null;
+      try { obj = JSON.parse(text); } catch (e) { continue; }
+      if (!obj || !obj.status) continue;
+      if (obj.status === '开门') {
+        showStatus('门已打开 ✓（来源：' + (obj.source || '-') + '）', false);
+        openedShown = true;
+      } else if (obj.status === '关门' && openedShown) {
+        showStatus('保持结束，门已关闭', false);
+        return;
+      }
+    }
+  }
+  if (!openedShown) {
+    showStatus('已发送；暂未收到门状态（' + (lastFetchInfo || '无回复') + '）', false);
+  }
+}
+
+/* 读一次控制主题里最新的 JSON（没有则返回 null），用于记录“旧消息”的 seq */
+async function readStatusOnce() {
+  const msgs = await fetchMessages();
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    try {
+      const obj = JSON.parse(msgs[i]);
+      if (obj && (obj.cmd || obj.status)) return obj;
+    } catch (e) { /* 非 JSON（App 自己发出的指令文本），跳过 */ }
+  }
+  return null;
+}
+
+/* 轮询控制主题，等待固件对某条指纹指令的回复（按 cmd + seq 匹配） */
+async function waitFingerprintReport(cmd, timeoutMs, baselineSeq) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await delay(900);
+    const msgs = await fetchMessages();
+    for (const text of msgs) {
+      let obj = null;
+      try { obj = JSON.parse(text); } catch (e) { continue; }
+      if (!obj || obj.cmd !== cmd) continue;
+      /* 跳过发送前的旧消息，只认新回复（固件带 seq 时才启用过滤） */
+      if (baselineSeq !== null && baselineSeq !== undefined &&
+          obj.seq !== undefined && obj.seq === baselineSeq) continue;
+      return obj;
+    }
+  }
+  return null;
+}
+
+function setFpMsg(text, isError) { setMessage($('fpStatus'), text, isError); }
+
+/* 读取指纹列表：发 FP_LIST，然后读状态主题里的 {"cmd":"FP_LIST","items":[...]} 回复 */
+async function refreshFpList(silent) {
+  if (!uid()) return;
+  if (!silent) setFpMsg('正在读取列表…', false);
+  try {
+    const baseline = await readStatusOnce();
+    await sendRaw('FP_LIST');
+    const r = await waitFingerprintReport('FP_LIST', 20000, baseline ? baseline.seq : null);
+    if (!r) {
+      setFpMsg('未收到回复。' + (lastFetchInfo || '请检查手机网络和巴法云私钥'), true);
+      return;
+    }
+    if (r.result !== 'ok') {
+      setFpMsg(r.result === 'not_ready' ? '指纹模块未就绪，请检查接线和 3.3V 供电' : '读取列表失败，请重试', true);
+      return;
+    }
+    const items = Array.isArray(r.items) ? r.items : [];
+    renderFpList(items);
+    $('fpCount').textContent = items.length;
+    if (!silent) setFpMsg('共 ' + items.length + ' 枚指纹', false);
+  } catch (e) {
+    setFpMsg('网络发送失败，请检查手机网络', true);
+  }
+}
+
+function renderFpList(items) {
+  const box = $('fpList');
+  box.innerHTML = '';
+  if (!items.length) {
+    const p = document.createElement('p');
+    p.className = 'tip';
+    p.style.textAlign = 'left';
+    p.textContent = '还没有录入指纹，点上方“添加指纹”开始。';
+    box.appendChild(p);
+    return;
+  }
+  items.forEach((it) => {
+    const row = document.createElement('div');
+    row.className = 'fp-row';
+
+    const name = document.createElement('span');
+    name.className = 'fp-name';
+    name.textContent = it.name + '（编号 ' + it.page + '）';
+
+    const del = document.createElement('button');
+    del.className = 'cmd-btn danger fp-del';
+    del.textContent = '删除';
+    del.addEventListener('click', () => deleteFingerprint(it.page, it.name));
+
+    row.appendChild(name);
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+/* 进入“添加指纹”页面（独立页面，不依赖弹窗） */
+function showAddFpView() {
+  $('fpNameInput').value = '';
+  $('fpEnrollPanel').hidden = true;
+  setMessage($('fpEnrollStatus'), '', false);
+  $('configView').hidden = true;
+  $('addFpView').hidden = false;
+  setTimeout(() => $('fpNameInput').focus(), 100);
+}
+
+function backFromAddFp() {
+  $('addFpView').hidden = true;
+  $('configView').hidden = false;
+  refreshFpList(true);
+}
+
+/* 开始录入：发 FP_ENROLL:名称 -> 等固件多次采集完成 */
+async function addFingerprint(name) {
+  if (!uid()) return;
+  const st = $('fpEnrollStatus');
+  $('fpNameOkBtn').disabled = true;
+  $('fpEnrollPanel').hidden = false;
+  setMessage(st, '已开始录入，请照串口提示放手指（放→拿，约 5 次）…', false);
+  try {
+    const baseline = await readStatusOnce();
+    await sendRaw('FP_ENROLL:' + name);
+    const r = await waitFingerprintReport('FP_ENROLL', 240000, baseline ? baseline.seq : null);
+    if (!r) {
+      setMessage(st, '未收到录入结果。' + (lastFetchInfo || '请查看串口日志'), true);
+      return;
+    }
+    if (r.result === 'ok') {
+      setMessage(st, '录入成功：“' + (r.name || name) + '”已保存（编号 ' + r.page + '）', false);
+      setTimeout(backFromAddFp, 1500);
+    } else if (r.result === 'library_full') {
+      setMessage(st, '指纹库已满（' + r.count + ' 枚），请先删除不用的指纹', true);
+    } else if (r.result === 'not_ready') {
+      setMessage(st, '指纹模块未就绪，请检查接线和供电', true);
+    } else {
+      setMessage(st, '录入失败（' + (r.err || r.result) + '），请重试', true);
+    }
+  } catch (e) {
+    setMessage(st, '网络发送失败，请检查手机网络', true);
+  } finally {
+    $('fpNameOkBtn').disabled = false;
+  }
+}
+
+async function deleteFingerprint(page, name) {
+  if (!confirm('确定删除“' + name + '”吗？')) return;
+  setFpMsg('正在删除…', false);
+  try {
+    const baseline = await readStatusOnce();
+    await sendRaw('FP_DEL:' + page);
+    const r = await waitFingerprintReport('FP_DEL', 12000, baseline ? baseline.seq : null);
+    if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
+    if (r.result === 'ok') { setFpMsg('已删除“' + name + '”', false); refreshFpList(true); }
+    else { setFpMsg('删除失败，请重试', true); }
+  } catch (e) { setFpMsg('网络发送失败', true); }
+}
+
+function showConfigView() {
+  $('mainView').hidden = true;
+  $('configView').hidden = false;
+  setMessage($('configStatus'), '修改后点击“保存到单片机”才会生效', false);
+  setFpMsg('', false);
+  refreshFpList(true);
+  loadOtaFileCard();
+  refreshDeviceInfo().then(() => checkOta(true)).then(() => {
+    refreshDiagInfo();
+    pullDiag(0);
+    startDiagPolling();
+  });
+}
+
+/* 读取固件版本、硬件号、芯片型号、指纹数量（固件回 {"cmd":"INFO",...}） */
+async function refreshDeviceInfo() {
+  if (!uid()) return;
+  setMessage($('infoStatus'), '正在读取…', false);
+  try {
+    await sendRaw('APP_INFO');
+    const r = await waitFingerprintReport('INFO', 10000, null);
+    if (!r) {
+      setMessage($('infoStatus'), '未收到设备信息。' + (lastFetchInfo || '请确认固件为 V3.6 及以上'), true);
+      return;
+    }
+    lastDeviceInfo = r;
+    $('infoFw').textContent = r.fw || '--';
+    $('infoHw').textContent = r.hw || '--';
+    $('infoChip').textContent = (r.chip || '--') + (r.mac ? '　' + r.mac : '');
+    const fpText = (r.fp === undefined || r.fp === null) ? '--' : (r.fp + ' 枚');
+    $('infoFp').textContent = r.fp_ready === false ? (fpText + '（模块未就绪）') : fpText;
+    if (r.fp !== undefined) $('fpCount').textContent = r.fp;
+    refreshDiagInfo();
+    setMessage($('infoStatus'), '已更新', false);
+  } catch (e) {
+    setMessage($('infoStatus'), '网络发送失败，请检查手机网络', true);
+  }
+}
+
+/* 检查服务器上有没有比设备更新的固件；没有就隐藏升级入口 */
+async function checkOta(silent) {
+  const status = $('otaStatus');
+  const newRow = $('otaNewRow');
+  const notes = $('otaNotes');
+  const upBtn = $('otaUpgradeBtn');
+  newRow.hidden = true;
+  notes.hidden = true;
+  upBtn.hidden = true;
+  if (!silent) setMessage(status, '正在检查新固件…', false);
+
+  let current = (lastDeviceInfo && lastDeviceInfo.fw) || $('infoFw').textContent;
+  if (!current || current === '--') {
+    await refreshDeviceInfo();
+    current = (lastDeviceInfo && lastDeviceInfo.fw) || $('infoFw').textContent;
+  }
+  $('otaCurrent').textContent = current || '--';
+  if (!current || current === '--') {
+    setMessage(status, '未读到当前固件版本，请先点“读取设备信息”', true);
+    return;
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(await httpGetText(OTA_MANIFEST_URL));
+  } catch (e) {
+    /* 服务器上没放 version.json：按“没有新固件”处理，不显示升级入口 */
+    setMessage(status, silent ? '' : '未发现新固件', false);
+    return;
+  }
+  const remote = String(manifest.version || '').trim();
+  if (!remote || !isNewerVersion(remote, current)) {
+    setMessage(status, silent ? '' : '已是最新版本', false);
+    return;
+  }
+
+  try {
+    const code = await httpHead(OTA_FIRMWARE_URL);
+    if (code === 404) {
+      setMessage(status, '发现新版本，但固件文件还没放好', true);
+      return;
+    }
+  } catch (e) { /* 无法判断文件时，以 version.json 为准 */ }
+
+  $('otaNew').textContent = 'v' + remote.replace(/^v/i, '');
+  if (manifest.notes) {
+    notes.textContent = manifest.notes;
+    notes.hidden = false;
+  }
+  newRow.hidden = false;
+  upBtn.hidden = false;
+  setMessage(status, '发现新固件，可以升级', false);
+}
+
+/* 页面底部 OTA 固件下载行：显示服务器上最新发布的固件版本 */
+async function loadOtaFileCard() {
+  const btn = $('otaFileDownloadBtn');
+  try {
+    const info = JSON.parse(await httpGetText(OTA_MANIFEST_URL));
+    const v = String(info.version || '').replace(/^v/i, '');
+    $('otaFileVersion').textContent = v ? 'v' + v : '--';
+    $('otaFileDate').textContent = info.release_date || '--';
+    btn.disabled = false;
+    btn.textContent = v ? '下载固件 v' + v : '下载固件';
+  } catch (e) {
+    $('otaFileVersion').textContent = '未发布';
+    $('otaFileDate').textContent = '--';
+    btn.disabled = true;
+    btn.textContent = '暂无固件';
+  }
+}
+
+/* ===== 管理员诊断 ===== */
+function formatUptime(ms) {
+  const total = Math.max(0, Math.floor((ms || 0) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0 ? (h + '时' + m + '分' + s + '秒') : (m + '分' + s + '秒');
+}
+
+function renderDiag(obj) {
+  const modules = { SYS: '系统', WIFI: 'WiFi', MQTT: '巴法云', OTA: 'OTA', FP: '指纹', SERVO: '舵机', CFG: '配置' };
+  const levels = { E: '错误', W: '警告', I: '信息' };
+  const list = $('diagList');
+  list.innerHTML = '';
+  const items = Array.isArray(obj && obj.d) ? obj.d : [];
+  if (!items.length) {
+    const p = document.createElement('p');
+    p.className = 'sub';
+    p.style.textAlign = 'left';
+    p.style.margin = '0';
+    p.textContent = '暂无日志';
+    list.appendChild(p);
+    return;
+  }
+  for (const r of items) {
+    const item = document.createElement('div');
+    item.className = 'diag-item';
+    const meta = document.createElement('div');
+    meta.className = 'diag-meta';
+    const lv = document.createElement('span');
+    lv.className = 'diag-' + (r.l || 'I');
+    lv.textContent = levels[r.l] || (r.l || '信息');
+    meta.appendChild(lv);
+    meta.appendChild(document.createTextNode(
+      ' · ' + (modules[r.m] || r.m || '系统') +
+      ' · ' + formatUptime(r.t) +
+      (r.f ? ' · ' + r.f + (r.ln ? ':' + r.ln : '') : '') +
+      (r.c !== undefined && r.c !== null ? ' · 码 ' + r.c : '')
+    ));
+    const msg = document.createElement('div');
+    msg.className = 'diag-msg';
+    msg.textContent = r.r || '';
+    item.appendChild(meta);
+    item.appendChild(msg);
+    list.appendChild(item);
+  }
+}
+
+async function pullDiag(page) {
+  if (!uid()) return;
+  if (!sessionPassword) {
+    setMessage($('diagStatus'), '请先返回，重新验证设置密码', true);
+    return;
+  }
+  if (!lastDeviceInfo || lastDeviceInfo.diag !== 1) {
+    setMessage($('diagStatus'), '当前固件不支持远程诊断，请先升级到 V3.8.3', true);
+    return;
+  }
+  const req = requestId();
+  const btn = $('diagRefreshBtn');
+  btn.disabled = true;
+  setMessage($('diagStatus'), '正在拉取日志…', false);
+  try {
+    await sendRaw('LOG_DUMP:' + sessionPassword + ':' + page + ':' + req);
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      await delay(1000);
+      const msgs = await fetchTopic(DIAG_TOPIC);
+      for (const text of msgs) {
+        let obj = null;
+        try { obj = JSON.parse(text); } catch (e) { continue; }
+        if (!obj || obj.cmd !== 'LOG' || obj.req !== req) continue;
+        if (obj.err === 'AUTH') {
+          setMessage($('diagStatus'), '密码已失效，请返回后重新验证', true);
+          return;
+        }
+        if (obj.err) {
+          setMessage($('diagStatus'), '拉取失败：' + obj.err, true);
+          return;
+        }
+        diagPage = Number(obj.p) || 0;
+        diagTotalPages = Number(obj.tp) || 0;
+        renderDiag(obj);
+        $('diagPrevBtn').disabled = diagPage <= 0;
+        $('diagNextBtn').disabled = diagPage + 1 >= diagTotalPages;
+        setMessage($('diagStatus'), '已拉取第 ' + (diagPage + 1) + ' / ' + Math.max(diagTotalPages, 1) + ' 页', false);
+        return;
+      }
+    }
+    setMessage($('diagStatus'), '未收到日志回复，请确认固件为 V3.8.3 且设备在线', true);
+  } catch (e) {
+    setMessage($('diagStatus'), '发送失败，请检查网络', true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function refreshDiagInfo() {
+  const info = lastDeviceInfo || {};
+  $('diagReset').textContent = info.reset || '--';
+  $('diagUptime').textContent = info.up !== undefined ? formatUptime(info.up * 1000) : '--';
+  const supported = info.diag === 1;
+  $('diagSupport').textContent = supported ? '支持' : '当前固件不支持，请升级 V3.8.3';
+  $('diagRefreshBtn').disabled = !supported;
+  $('webhookSaveBtn').disabled = !supported;
+  $('webhookTestBtn').disabled = !supported;
+  if (!supported) {
+    $('diagList').innerHTML = '';
+    setMessage($('diagStatus'), '当前固件不支持远程诊断，请先升级到 V3.8.3', true);
+  }
+}
+
+async function saveWebhook() {
+  const url = $('webhookInput').value.trim();
+  if (!url) {
+    setMessage($('webhookStatus'), '请粘贴飞书机器人 webhook', true);
+    return;
+  }
+  if (!/^https:\/\/(open\.feishu\.cn|open\.larksuite\.com)\/open-apis\/bot\/v2\/hook\//.test(url)) {
+    setMessage($('webhookStatus'), '这不是飞书机器人 webhook，请检查', true);
+    return;
+  }
+  const req = requestId();
+  $('webhookSaveBtn').disabled = true;
+  setMessage($('webhookStatus'), '正在保存到设备…', false);
+  try {
+    await sendRaw('WEBHOOK:' + sessionPassword + ':' + req + ':' + url);
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      await delay(1000);
+      const msgs = await fetchTopic('servo003');
+      for (const text of msgs) {
+        const parts = String(text).split(':');
+        if (parts[0] === 'WEBHOOK_OK' && parts[1] === req) {
+          $('webhookInput').value = '';
+          setMessage($('webhookStatus'), '已保存到设备（不再显示完整地址）', false);
+          return;
+        }
+        if (parts[0] === 'WEBHOOK_FAIL' && parts[1] === req) {
+          const reason = parts[2] === 'AUTH' ? '密码已失效' : (parts[2] === 'URL' ? 'webhook 格式不正确' : '设备保存失败');
+          setMessage($('webhookStatus'), reason + '，请重试', true);
+          return;
+        }
+      }
+    }
+    setMessage($('webhookStatus'), '未收到设备回复，请确认设备在线且固件为 V3.8.3', true);
+  } catch (e) {
+    setMessage($('webhookStatus'), '发送失败，请检查网络', true);
+  } finally {
+    $('webhookSaveBtn').disabled = false;
+  }
+}
+
+async function testWebhook() {
+  const req = requestId();
+  $('webhookTestBtn').disabled = true;
+  setMessage($('webhookStatus'), '正在发送测试消息…', false);
+  try {
+    await sendRaw('WEBHOOK_TEST:' + sessionPassword + ':' + req);
+    const deadline = Date.now() + 35000;
+    while (Date.now() < deadline) {
+      await delay(1000);
+      const msgs = await fetchTopic('servo003');
+      for (const text of msgs) {
+        const parts = String(text).split(':');
+        if (parts[0] === 'WEBHOOK_TEST_OK' && parts[1] === req) {
+          setMessage($('webhookStatus'), '测试消息已发送，请看飞书群', false);
+          return;
+        }
+        if (parts[0] === 'WEBHOOK_TEST_FAIL' && parts[1] === req) {
+          const reason = parts[2] === 'NO_URL' ? '还没有保存 webhook' : (parts[2] === 'AUTH' ? '密码已失效' : '设备发送失败');
+          setMessage($('webhookStatus'), reason + '，请检查', true);
+          return;
+        }
+      }
+    }
+    setMessage($('webhookStatus'), '未收到测试结果，请检查 webhook 和设备网络', true);
+  } catch (e) {
+    setMessage($('webhookStatus'), '发送失败，请检查网络', true);
+  } finally {
+    $('webhookTestBtn').disabled = false;
+  }
+}
+
+function startDiagPolling() {
+  if (diagPollTimer) return;
+  diagPollTimer = setInterval(() => {
+    /* 只自动刷新第一页；用户正在翻旧页时不打断阅读 */
+    if (!$('configView').hidden && sessionPassword && diagPage === 0) pullDiag(0);
+  }, 15000);
+}
+
+function stopDiagPolling() {
+  if (diagPollTimer) {
+    clearInterval(diagPollTimer);
+    diagPollTimer = null;
+  }
+}
+
+$('diagRefreshBtn').addEventListener('click', () => pullDiag(0));
+$('diagPrevBtn').addEventListener('click', () => pullDiag(Math.max(0, diagPage - 1)));
+$('diagNextBtn').addEventListener('click', () => pullDiag(diagPage + 1));
+$('webhookSaveBtn').addEventListener('click', saveWebhook);
+$('webhookTestBtn').addEventListener('click', testWebhook);
+
+$('gearBtn').addEventListener('click', () => {
+  if (!requireConnection()) return;
+  $('passwordInput').value = '';
+  setMessage($('authStatus'), '', false);
+  passwordDialog.showModal();
+  setTimeout(() => $('passwordInput').focus(), 100);
+});
+$('cancelAuthBtn').addEventListener('click', () => passwordDialog.close());
+$('backBtn').addEventListener('click', () => {
+  stopDiagPolling();
+  sessionPassword = '';
+  $('configView').hidden = true;
+  $('mainView').hidden = false;
+});
+
+$('authBtn').addEventListener('click', async () => {
+  const password = $('passwordInput').value.trim();
+  if (!password) { setMessage($('authStatus'), '请输入密码', true); return; }
+  $('authBtn').disabled = true;
+  setMessage($('authStatus'), '正在等待单片机验证…', false);
+  try {
+    const parts = await requestDevice('AUTH:' + password, requestId(), (seconds) => {
+      setMessage($('authStatus'), '正在等待单片机验证，已等待 ' + seconds + ' 秒（最长 60 秒）…', false);
+    });
+    if (parts[0] !== 'AUTH_OK') {
+      setMessage($('authStatus'), '密码错误，请重新输入', true);
+      return;
+    }
+    sessionPassword = password;
+    $('angleInput').value = parts[2] || '';
+    $('holdInput').value = parts[3] || '';
+    passwordDialog.close();
+    showConfigView();
+  } catch (e) {
+    setMessage($('authStatus'), e.message, true);
+  } finally {
+    $('authBtn').disabled = false;
+  }
+});
+$('passwordInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') $('authBtn').click();
+});
+
+$('saveConfigBtn').addEventListener('click', async () => {
+  $('saveConfigBtn').disabled = true;
+  setMessage($('configStatus'), '正在发送到单片机…', false);
+  try {
+    const command = 'CFG:' + sessionPassword + ':' + $('angleInput').value.trim() + ':' + $('holdInput').value.trim();
+    const parts = await requestDevice(command, requestId());
+    if (parts[0] === 'CFG_OK') {
+      $('angleInput').value = parts[2];
+      $('holdInput').value = parts[3];
+      setMessage($('configStatus'), '单片机已保存：开门 ' + parts[2] + '°，保持 ' + parts[3] + ' 秒', false);
+    } else if (parts[2] === 'AUTH') {
+      setMessage($('configStatus'), '密码已失效，请返回后重新验证', true);
+    } else if (parts[2] === 'RANGE') {
+      setMessage($('configStatus'), '单片机拒绝：角度须为 0～180°，保持时间须为 1～60 秒', true);
+    } else {
+      setMessage($('configStatus'), '单片机保存失败，请重试', true);
+    }
+  } catch (e) {
+    setMessage($('configStatus'), e.message, true);
+  } finally {
+    $('saveConfigBtn').disabled = false;
+  }
+});
+
+$('changePasswordBtn').addEventListener('click', async () => {
+  const newPassword = $('newPasswordInput').value.trim();
+  if (!newPassword) { setMessage($('configStatus'), '请输入要设置的新密码', true); return; }
+  $('changePasswordBtn').disabled = true;
+  setMessage($('configStatus'), '正在等待单片机修改密码…', false);
+  try {
+    const parts = await requestDevice('PWD:' + sessionPassword + ':' + newPassword, requestId());
+    if (parts[0] === 'PWD_OK') {
+      sessionPassword = newPassword;
+      $('newPasswordInput').value = '';
+      setMessage($('configStatus'), '密码已由单片机保存，下次进入请使用新密码', false);
+    } else if (parts[2] === 'RANGE') {
+      setMessage($('configStatus'), '单片机拒绝：新密码须为 4～16 位数字', true);
+    } else {
+      setMessage($('configStatus'), '密码修改失败，请返回后重新验证', true);
+    }
+  } catch (e) {
+    setMessage($('configStatus'), e.message, true);
+  } finally {
+    $('changePasswordBtn').disabled = false;
+  }
+});
+
+openBtn.addEventListener('click', () => { send('on', '开门'); pollDoorStatus(); });
+
+$('fpAddBtn').addEventListener('click', () => {
+  if (!requireConnection()) return;
+  showAddFpView();
+});
+$('addFpBackBtn').addEventListener('click', backFromAddFp);
+$('fpNameOkBtn').addEventListener('click', () => {
+  const name = $('fpNameInput').value.trim();
+  if (!name) { alert('请先输入指纹名称'); return; }
+  addFingerprint(name);
+});
+$('fpNameInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') $('fpNameOkBtn').click();
+});
+$('fpRefreshBtn').addEventListener('click', () => { refreshFpList(false); refreshDeviceInfo(); });
+$('infoRefreshBtn').addEventListener('click', () => refreshDeviceInfo());
+
+$('fpClearBtn').addEventListener('click', async () => {
+  if (!requireConnection()) return;
+  if (!confirm('确定清空全部指纹吗？清空后需要重新录入。')) return;
+  setFpMsg('正在清空…', false);
+  try {
+    const baseline = await readStatusOnce();
+    await sendRaw('FP_CLEAR');
+    const r = await waitFingerprintReport('FP_CLEAR', 12000, baseline ? baseline.seq : null);
+    if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
+    if (r.result === 'ok') { setFpMsg('指纹库已清空', false); refreshFpList(true); }
+    else { setFpMsg('清空失败，请重试', true); }
+  } catch (e) { setFpMsg('网络发送失败', true); }
+});
+
+$('otaCheckBtn').addEventListener('click', () => checkOta(false));
+$('otaFileDownloadBtn').addEventListener('click', () => window.open(OTA_FIRMWARE_URL, '_blank'));
+$('otaUpgradeBtn').addEventListener('click', async () => {
+  if (!requireConnection()) return;
+  if (!confirm('确定升级固件吗？升级过程中不要断电。')) return;
+  setMessage($('otaStatus'), '正在发送升级指令…', false);
+  try {
+    await sendRaw('OTA_START');
+    setMessage($('otaStatus'), '升级指令已发送，设备会自动下载并重启', false);
+  } catch (e) {
+    setMessage($('otaStatus'), '网络发送失败，请检查手机网络', true);
+  }
+});
+
+$('connectionBtn').addEventListener('click', () => {
+  $('uidInput').value = uid();
+  $('topicInput').value = topic();
+  connectionDialog.showModal();
+});
+$('saveConnectionBtn').addEventListener('click', () => {
+  const key = $('uidInput').value.trim();
+  const t = $('topicInput').value.trim() || 'servo002';
+  if (!key) { alert('请填写巴法云私钥'); return; }
+  localStorage.setItem('door_uid', key);
+  localStorage.setItem('door_topic', t);
+  /* 旧版曾允许手填状态主题，现在统一自动派生，清掉旧值避免干扰 */
+  localStorage.removeItem('door_status_topic');
+  connectionDialog.close();
+  refreshLabel();
+  showStatus('连接设置已保存（控制主题：' + topic() + '）', false);
+});
+
+$('appUpdateLaterBtn').addEventListener('click', () => $('appUpdateDialog').close());
+$('appUpdateNowBtn').addEventListener('click', openAppUpdate);
+/* 安卓打开页面时自动检查一次；有更高版本就弹“是否更新” */
+if (/Android/i.test(navigator.userAgent)) {
+  window.addEventListener('load', () => setTimeout(() => checkAppUpdate(false), 1000));
+}
+
+refreshLabel();
+if (!uid()) connectionDialog.showModal();
+
+const isNativeApp = window.Capacitor?.isNativePlatform?.() === true;
+if (!isNativeApp) {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+  let deferredPrompt = null;
+  const installBtn = $('installBtn');
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredPrompt = event;
+    installBtn.hidden = false;
+  });
+  installBtn.addEventListener('click', async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    await deferredPrompt.userChoice;
+    deferredPrompt = null;
+    installBtn.hidden = true;
+  });
+  window.addEventListener('appinstalled', () => { installBtn.hidden = true; });
+}
+window.addEventListener('offline', () => showStatus('手机当前无网络，无法远程开门；指纹仍可正常使用', true));
+window.addEventListener('online', () => showStatus('网络已恢复', false));
+</script>
+</body>
+</html>

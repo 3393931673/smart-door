@@ -39,6 +39,19 @@ jobs:
         working-directory: app
         run: npm install
 
+      # 关键：assets/ 被 .gitignore 忽略，仓库里没有网页资源。
+      # 必须在 CI 里跑 cap sync，把 door_app/ 的网页复制进 android/.../assets/public/，
+      # 否则 apk 里没有 index.html → WebView 加载 https://localhost 被拒（ERR_CONNECTION_REFUSED）。
+      - name: 同步 Web 资源到 Android 工程
+        working-directory: app
+        run: |
+          npx cap sync android
+          test -s android/app/src/main/assets/public/index.html || {
+            echo "::error::cap sync 未生成 assets/public/index.html，apk 将没有网页"; exit 1;
+          }
+          echo "assets/public 已生成："
+          ls -la android/app/src/main/assets/public/
+
       # 签名密钥不入库：jks 走 base64 Secret，密码走 Secret
       - name: 准备签名密钥
         env:
