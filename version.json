@@ -1,16 +1,15 @@
 {
-  "version": "3.8.4",
+  "version": "3.8.5",
   "file": "firmware.bin",
-  "notes": "自动编译发布：fix(app): CI 增加 cap sync 生成 assets/public；App 升至 v1.0.9
+  "notes": "自动编译发布：fix(release): 下载地址从 @main 切换到 @release tag，解决 jsDelivr 缓存导致升级页不弹
 
-根因：app/android/.gitignore 忽略了 assets/，而 CI 从未跑 cap sync，
-导致打包进 apk 的 assets/public/ 为空，WebView 加载 https://localhost
-被拒（ERR_CONNECTION_REFUSED），App 打不开。
+根因：jsDelivr 对分支 @main 的版本解析缓存最长 24h，purge 清不掉，
+App/设备读到的仍是旧版本 → 检测不到更新 → 不弹升级页。
+实测 @release tag 无此延迟，立即生效。
 
-修复：
-- build-app.yml 在 npm install 后新增 npx cap sync android（带产物校验）
-- 提交 door_app/ web 源，作为 cap sync 的输入
-- 版本 1.0.8 -> 1.0.9（build.gradle + door_app/index.html + app/index.html）
-- .gitignore 忽略 app/node_modules/",
+- App: OTA_BASE_URL / UPDATE_HOST_PREFIX 切到 @release；版本 1.2.0 → 1.2.1
+- 固件: APP_OTA_FIRMWARE_URL 切到 @release；版本 V3.8.4 → V3.8.5（三处同步）
+- 工作流: 提交产物后新增「移动 release tag 到 HEAD + purge @release」
+- App 上传固件流程: 上传后移动 release tag 到 main HEAD，让 @release 立即指向新内容",
   "release_date": "2026-12-06"
 }
