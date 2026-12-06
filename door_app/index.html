@@ -134,6 +134,7 @@
   </div>
 
   <p class="tip">私钥只保存在本机浏览器；设置密码不保存在 App。指纹管理在齿轮 → 密码验证后的设置页。</p>
+  <p class="sub" id="appVersionLabel" style="margin-top:4px;">App v--</p>
 </div>
 
 <div id="configView" hidden>
@@ -209,11 +210,10 @@
     <button class="save-btn secondary-btn" id="changePasswordBtn">修改密码</button>
   </div>
   <div class="card">
-    <h2>OTA 固件</h2>
-    <div class="info-row"><span>最新固件</span><b id="otaFileVersion">--</b></div>
+    <h2>最新固件</h2>
+    <div class="info-row"><span>服务器最新固件</span><b id="otaFileVersion">--</b></div>
     <div class="info-row" style="border-bottom:none;"><span>发布日期</span><b id="otaFileDate">--</b></div>
-    <button class="save-btn secondary-btn" id="otaFileDownloadBtn" disabled>暂无固件</button>
-    <p class="tip" id="otaFileTip" style="text-align:left;">固件由飞书云盘「OTA固件」目录发布；设备升级也从这里下载。</p>
+    <p class="tip" id="otaFileTip" style="text-align:left;">固件由 GitHub 云端编译自动发布；在上方「固件升级」点「检查更新」即可让设备升级。</p>
   </div>
   <div class="status" id="configStatus"></div>
 </div>
@@ -286,7 +286,7 @@ const OTA_BASE_URL = 'https://cdn.jsdelivr.net/gh/3393931673/smart-door@main';
 const OTA_MANIFEST_URL = OTA_BASE_URL + '/version.json';
 const OTA_FIRMWARE_URL = OTA_BASE_URL + '/firmware.bin';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.0.9';
+const APP_VERSION = '1.1.0';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -760,21 +760,16 @@ async function checkOta(silent) {
   setMessage(status, '发现新固件，可以升级', false);
 }
 
-/* 页面底部 OTA 固件下载行：显示服务器上最新发布的固件版本 */
+/* 设置页：显示服务器上最新发布的固件版本（仅展示，设备升级走上方「固件升级」） */
 async function loadOtaFileCard() {
-  const btn = $('otaFileDownloadBtn');
   try {
     const info = JSON.parse(await httpGetText(OTA_MANIFEST_URL));
     const v = String(info.version || '').replace(/^v/i, '');
     $('otaFileVersion').textContent = v ? 'v' + v : '--';
     $('otaFileDate').textContent = info.release_date || '--';
-    btn.disabled = false;
-    btn.textContent = v ? '下载固件 v' + v : '下载固件';
   } catch (e) {
     $('otaFileVersion').textContent = '未发布';
     $('otaFileDate').textContent = '--';
-    btn.disabled = true;
-    btn.textContent = '暂无固件';
   }
 }
 
@@ -1106,7 +1101,6 @@ $('fpClearBtn').addEventListener('click', async () => {
 });
 
 $('otaCheckBtn').addEventListener('click', () => checkOta(false));
-$('otaFileDownloadBtn').addEventListener('click', () => window.open(OTA_FIRMWARE_URL, '_blank'));
 $('otaUpgradeBtn').addEventListener('click', async () => {
   if (!requireConnection()) return;
   if (!confirm('确定升级固件吗？升级过程中不要断电。')) return;
@@ -1145,6 +1139,7 @@ if (/Android/i.test(navigator.userAgent)) {
 }
 
 refreshLabel();
+$('appVersionLabel').textContent = 'App v' + APP_VERSION;
 if (!uid()) connectionDialog.showModal();
 
 const isNativeApp = window.Capacitor?.isNativePlatform?.() === true;
