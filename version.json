@@ -1,6 +1,6 @@
 {
   "version": "3.8.4",
   "file": "firmware.bin",
-  "notes": "自动编译发布：ci: 提交产物前先 pull --rebase，避免固件/App 并发推送冲突",
+  "notes": "自动编译发布：release: 固件版本号统一为 V3.8.4（app_servo.c / main.c / diag_upload.c 三处同步）",
   "release_date": "2026-12-06"
 }
