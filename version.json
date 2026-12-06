@@ -1,6 +1,16 @@
 {
   "version": "3.8.4",
   "file": "firmware.bin",
-  "notes": "自动编译发布：release: 固件版本号统一为 V3.8.4（app_servo.c / main.c / diag_upload.c 三处同步）",
+  "notes": "自动编译发布：fix(app): CI 增加 cap sync 生成 assets/public；App 升至 v1.0.9
+
+根因：app/android/.gitignore 忽略了 assets/，而 CI 从未跑 cap sync，
+导致打包进 apk 的 assets/public/ 为空，WebView 加载 https://localhost
+被拒（ERR_CONNECTION_REFUSED），App 打不开。
+
+修复：
+- build-app.yml 在 npm install 后新增 npx cap sync android（带产物校验）
+- 提交 door_app/ web 源，作为 cap sync 的输入
+- 版本 1.0.8 -> 1.0.9（build.gradle + door_app/index.html + app/index.html）
+- .gitignore 忽略 app/node_modules/",
   "release_date": "2026-12-06"
 }
