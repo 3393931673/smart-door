@@ -21,7 +21,7 @@ import java.net.URLConnection;
 public class MainActivity extends BridgeActivity {
 
     /* 只允许打开本站的更新包地址，避免被页面脚本利用打开任意链接 */
-    private static final String UPDATE_HOST_PREFIX = "https://cdn.jsdelivr.net/gh/3393931673/smart-door@main/";
+    private static final String UPDATE_HOST_PREFIX = "https://cdn.jsdelivr.net/gh/3393931673/smart-door@release/";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

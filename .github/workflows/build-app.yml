@@ -132,11 +132,14 @@ jobs:
             git push
           fi
 
-      - name: 刷新 jsDelivr CDN 缓存
+      # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
+      - name: 移动 release 标签并刷新 CDN
         run: |
+          git tag -f release HEAD
+          git push origin release --force
           REPO="${{ github.repository }}"
           for f in smartdoor-latest.apk app_version.json; do
-            echo "purge $f ..."
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@main/$f" || true
+            echo "purge @release/$f ..."
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true
             echo
           done

@@ -113,11 +113,11 @@
 #define OTA_CMD_START           "OTA_START"
 #define APP_BEMFA_TOPIC_OTA_REPORT "servo002/ota_report"
 /* HTTP OTA 固件下载地址（替换为你的固件服务器地址） */
-#define APP_OTA_FIRMWARE_URL    "https://cdn.jsdelivr.net/gh/3393931673/smart-door@main/firmware.bin"
+#define APP_OTA_FIRMWARE_URL    "https://cdn.jsdelivr.net/gh/3393931673/smart-door@release/firmware.bin"
 
 /* ============ 远程诊断 ============ */
 /* 设备 -> App 的日志主题；需在巴法云控制台创建 servo004 */
 #define APP_BEMFA_TOPIC_LOG       "servo004"
 /* 飞书自定义机器人 webhook 前缀（实际地址由 App 写入 NVS，不硬编码） */
 #define APP_DIAG_WEBHOOK_PREFIX   "https://open.feishu.cn/open-apis/bot/v2/hook/"
-#define APP_DIAG_FW_VERSION       "V3.8.4"
+#define APP_DIAG_FW_VERSION       "V3.8.5"

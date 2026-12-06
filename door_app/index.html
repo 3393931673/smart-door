@@ -303,7 +303,7 @@ let sessionPassword = '';
 /* OTA 版本清单：与固件 APP_OTA_FIRMWARE_URL 放在同一目录。
    只有服务器上同时存在 version.json 和 firmware.bin，且版本比设备新时，
    升级页才显示“立即升级”。 */
-const OTA_BASE_URL = 'https://cdn.jsdelivr.net/gh/3393931673/smart-door@main';
+const OTA_BASE_URL = 'https://cdn.jsdelivr.net/gh/3393931673/smart-door@release';
 const OTA_MANIFEST_URL = OTA_BASE_URL + '/version.json';
 const OTA_FIRMWARE_URL = OTA_BASE_URL + '/firmware.bin';
 /* GitHub 仓库：App 内上传固件走 GitHub Contents API，token 仅存本机 localStorage */
@@ -311,7 +311,7 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -838,13 +838,43 @@ async function ghPutContent(token, path, contentB64, message, sha) {
 }
 
 async function purgeJsDelivr() {
+  /* 读取走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题） */
+  const tag = 'release';
   try {
     await fetch('https://purge.jsdelivr.net/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: ['/gh/' + GH_OWNER + '/' + GH_REPO + '@' + GH_BRANCH + '/firmware.bin', '/gh/' + GH_OWNER + '/' + GH_REPO + '@' + GH_BRANCH + '/version.json'] })
+      body: JSON.stringify({ path: ['/gh/' + GH_OWNER + '/' + GH_REPO + '@' + tag + '/firmware.bin', '/gh/' + GH_OWNER + '/' + GH_REPO + '@' + tag + '/version.json', '/gh/' + GH_OWNER + '/' + GH_REPO + '@' + tag + '/app_version.json', '/gh/' + GH_OWNER + '/' + GH_REPO + '@' + tag + '/smartdoor-latest.apk'] })
     });
-  } catch (e) { /* 缓存未立即刷新也不阻塞，12h 后自动失效 */ }
+  } catch (e) { /* 缓存未立即刷新也不阻塞，稍后自动失效 */ }
+}
+
+/* 把 release tag 移到指定 commit（App 上传固件后调用，让 @release 立即指向新内容） */
+async function ghMoveReleaseTag(token, sha) {
+  let res = await fetch('https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + '/git/refs/tags/release', {
+    method: 'PATCH',
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sha: sha, force: true })
+  });
+  if (res.ok) return;
+  res = await fetch('https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + '/git/refs', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ref: 'refs/tags/release', sha: sha })
+  });
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); if (j && j.message) msg = j.message; } catch (e) {}
+    throw new Error('发布标签失败：' + msg);
+  }
+}
+
+async function ghGetMainSha(token) {
+  const res = await fetch('https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + '/git/ref/heads/main', {
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json' }
+  });
+  if (!res.ok) throw new Error('读取仓库失败：HTTP ' + res.status);
+  return (await res.json()).object.sha;
 }
 
 async function uploadFirmware() {
@@ -869,6 +899,8 @@ async function uploadFirmware() {
     const jsonB64 = btoa(unescape(encodeURIComponent(JSON.stringify(manifest))));
     const vSha = await ghGetContentSha(token, 'version.json');
     await ghPutContent(token, 'version.json', jsonB64, 'release: 固件 v' + ver + ' 清单（App 上传）', vSha);
+    setMessage(statusEl, '正在发布 release 标签…', false);
+    await ghMoveReleaseTag(token, await ghGetMainSha(token));
     setMessage(statusEl, '正在刷新 CDN 缓存…', false);
     await purgeJsDelivr();
     setMessage(statusEl, '上传成功！版本 v' + ver + ' 已发布。回到「固件升级」点「检查更新」即可让设备升级。', false);
