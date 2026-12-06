@@ -84,6 +84,11 @@
   .fp-row:last-child { border-bottom: 0; }
   .fp-row .fp-name { font-size: 15px; color: #e5e7eb; word-break: break-all; }
   .fp-row .fp-del { padding: 8px 14px; font-size: 13px; }
+  .file-pick {
+    position: relative; border: 1px dashed rgba(255,255,255,.28); border-radius: 10px;
+    padding: 16px; text-align: center; color: #94a3b8; background: rgba(2,6,23,.55); font-size: 14px;
+  }
+  .file-pick input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   .info-row {
     display: flex;
     justify-content: space-between;
@@ -215,6 +220,22 @@
     <div class="info-row" style="border-bottom:none;"><span>发布日期</span><b id="otaFileDate">--</b></div>
     <p class="tip" id="otaFileTip" style="text-align:left;">固件由 GitHub 云端编译自动发布；在上方「固件升级」点「检查更新」即可让设备升级。</p>
   </div>
+  <div class="card">
+    <h2>上传固件</h2>
+    <p class="sub" style="text-align:left;margin:0 0 4px;">本地编译好的 firmware.bin，从这里上传发布，设备即可升级。</p>
+    <label for="ghTokenInput">GitHub Token（仅存本机，不上传）</label>
+    <input id="ghTokenInput" type="password" placeholder="ghp_xxxxxxxxxxxx" autocomplete="off">
+    <label for="fwFileInput">固件文件</label>
+    <div class="file-pick">
+      <input id="fwFileInput" type="file" accept=".bin,application/octet-stream">
+      <span id="fwFileName">未选择文件</span>
+    </div>
+    <label for="fwVerInput">版本号（例如 3.8.5）</label>
+    <input id="fwVerInput" type="text" placeholder="3.8.5" inputmode="decimal">
+    <button class="save-btn" id="fwUploadBtn">上传发布</button>
+    <div class="status" id="fwUploadStatus"></div>
+    <p class="tip" style="text-align:left;">Token 只保存在这部手机。生成：GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token，勾选 <b>repo</b>。</p>
+  </div>
   <div class="status" id="configStatus"></div>
 </div>
 
@@ -285,8 +306,12 @@ let sessionPassword = '';
 const OTA_BASE_URL = 'https://cdn.jsdelivr.net/gh/3393931673/smart-door@main';
 const OTA_MANIFEST_URL = OTA_BASE_URL + '/version.json';
 const OTA_FIRMWARE_URL = OTA_BASE_URL + '/firmware.bin';
+/* GitHub 仓库：App 内上传固件走 GitHub Contents API，token 仅存本机 localStorage */
+const GH_OWNER = '3393931673';
+const GH_REPO = 'smart-door';
+const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -773,6 +798,91 @@ async function loadOtaFileCard() {
   }
 }
 
+/* ===== 上传固件到 GitHub（App 内发布） ===== */
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = r.result || '';
+      const i = s.indexOf(',');
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    r.onerror = () => reject(r.error || new Error('读取文件失败'));
+    r.readAsDataURL(file);
+  });
+}
+
+async function ghGetContentSha(token, path) {
+  const res = await fetch('https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + '/contents/' + path + '?ref=' + GH_BRANCH, {
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json' }
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('读取仓库失败：HTTP ' + res.status);
+  const data = await res.json();
+  return data.sha || null;
+}
+
+async function ghPutContent(token, path, contentB64, message, sha) {
+  const body = { message: message, content: contentB64, branch: GH_BRANCH };
+  if (sha) body.sha = sha;
+  const res = await fetch('https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + '/contents/' + path, {
+    method: 'PUT',
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); if (j && j.message) msg = j.message; } catch (e) {}
+    throw new Error(msg);
+  }
+}
+
+async function purgeJsDelivr() {
+  try {
+    await fetch('https://purge.jsdelivr.net/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: ['/gh/' + GH_OWNER + '/' + GH_REPO + '@' + GH_BRANCH + '/firmware.bin', '/gh/' + GH_OWNER + '/' + GH_REPO + '@' + GH_BRANCH + '/version.json'] })
+    });
+  } catch (e) { /* 缓存未立即刷新也不阻塞，12h 后自动失效 */ }
+}
+
+async function uploadFirmware() {
+  const statusEl = $('fwUploadStatus');
+  const btn = $('fwUploadBtn');
+  const token = $('ghTokenInput').value.trim();
+  const file = $('fwFileInput').files[0];
+  const ver = $('fwVerInput').value.trim().replace(/^v/i, '');
+  if (!token) { setMessage(statusEl, '请先填写 GitHub Token', true); return; }
+  if (!file) { setMessage(statusEl, '请选择固件文件 firmware.bin', true); return; }
+  if (!/^\d+(\.\d+)*$/.test(ver)) { setMessage(statusEl, '版本号格式不对，例如 3.8.5', true); return; }
+  btn.disabled = true;
+  try {
+    localStorage.setItem('door_gh_token', token);
+    setMessage(statusEl, '正在读取文件…', false);
+    const b64 = await fileToBase64(file);
+    setMessage(statusEl, '正在上传 firmware.bin 到 GitHub…', false);
+    const fSha = await ghGetContentSha(token, 'firmware.bin');
+    await ghPutContent(token, 'firmware.bin', b64, 'release: 固件 v' + ver + '（App 上传）', fSha);
+    setMessage(statusEl, '正在更新 version.json…', false);
+    const manifest = { version: ver, file: 'firmware.bin', notes: 'Published from app', release_date: new Date().toISOString().slice(0, 10) };
+    const jsonB64 = btoa(unescape(encodeURIComponent(JSON.stringify(manifest))));
+    const vSha = await ghGetContentSha(token, 'version.json');
+    await ghPutContent(token, 'version.json', jsonB64, 'release: 固件 v' + ver + ' 清单（App 上传）', vSha);
+    setMessage(statusEl, '正在刷新 CDN 缓存…', false);
+    await purgeJsDelivr();
+    setMessage(statusEl, '上传成功！版本 v' + ver + ' 已发布。回到「固件升级」点「检查更新」即可让设备升级。', false);
+    $('fwVerInput').value = '';
+    $('fwFileInput').value = '';
+    $('fwFileName').textContent = '未选择文件';
+    loadOtaFileCard();
+  } catch (e) {
+    setMessage(statusEl, '上传失败：' + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ===== 管理员诊断 ===== */
 function formatUptime(ms) {
   const total = Math.max(0, Math.floor((ms || 0) / 1000));
@@ -1101,6 +1211,12 @@ $('fpClearBtn').addEventListener('click', async () => {
 });
 
 $('otaCheckBtn').addEventListener('click', () => checkOta(false));
+$('fwUploadBtn').addEventListener('click', () => uploadFirmware());
+$('fwFileInput').addEventListener('change', () => {
+  const f = $('fwFileInput').files[0];
+  $('fwFileName').textContent = f ? (f.name + '（' + Math.max(1, Math.round(f.size / 1024)) + ' KB）') : '未选择文件';
+});
+$('ghTokenInput').value = localStorage.getItem('door_gh_token') || '';
 $('otaUpgradeBtn').addEventListener('click', async () => {
   if (!requireConnection()) return;
   if (!confirm('确定升级固件吗？升级过程中不要断电。')) return;
