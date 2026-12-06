@@ -1,12 +1,12 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：feat(app): v1.1.0 首页常驻显示版本号；设置页去掉无用的下载固件按钮
+  "notes": "自动编译发布：feat(app): v1.2.0 新增「上传固件」功能——App 内选 bin 直传 GitHub 发布
 
-- 首页 mainView 底部新增 App 版本号常驻显示（App v1.1.0）
-- 设置页「OTA 固件」卡片去掉「下载固件」按钮（下载到手机无意义），
-  保留服务器最新固件版本/日期展示，文案改为 GitHub 云端编译发布说明
-- 清理 loadOtaFileCard 中按钮逻辑及 otaFileDownloadBtn 事件绑定
-- 版本 1.0.9 -> 1.1.0（build.gradle + app/index.html + door_app/index.html）",
+- 设置页新增「上传固件」卡片：填 GitHub Token + 选 firmware.bin + 填版本号 → 一键上传
+- 走 GitHub Contents API（PUT contents）写 firmware.bin + 更新 version.json，再 purge jsDelivr 缓存
+- Token 仅存本机 localStorage，不硬编码、不上传；已验证 API CORS 放行（Access-Control-Allow-Origin: *）且 token 含 repo 写权限
+- 上传成功后自动刷新「最新固件」卡片版本显示
+- 版本 1.1.0 -> 1.2.0（build.gradle + app/index.html + door_app/index.html）",
   "release_date": "2026-12-06"
 }
