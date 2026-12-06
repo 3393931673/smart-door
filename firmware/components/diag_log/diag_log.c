@@ -69,7 +69,7 @@ RTC_NOINIT_ATTR static diag_rtc_t s_rtc;
 
 static uint32_t rtc_crc(void)
 {
-    return esp_crc32_le(0, (const uint8_t *)&s_rtc,
+    return esp_rom_crc32_le(0, (const uint8_t *)&s_rtc,
                         (uint32_t)offsetof(diag_rtc_t, crc));
 }
 
