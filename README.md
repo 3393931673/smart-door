@@ -100,7 +100,11 @@ git push -u origin main
 
 1. **改代码**：在 GitHub 网页打开 `firmware/` 里要改的文件，点铅笔图标编辑，改完 `Commit changes`（直接提交到 main）。
    - 或者本地改好，`git push` 到 main。
-2. **改版本号**：打开 `firmware/main/app_config.h`，把 `APP_DIAG_FW_VERSION` 的值改大（例如 `V3.8.4` → `V3.8.5`），提交。
+2. **改版本号**：版本号散落在 **3 个文件**，必须三处改成同一个值并保持一致（否则会出现「App 显示有新版、但升级后版本没变」的坑）：
+   - `firmware/main/app_config.h` → `APP_DIAG_FW_VERSION`（**这个决定 `version.json` 标什么版本**，工作流从这里读取）
+   - `firmware/main/app_servo.c` → `APP_FW_VERSION`（决定 App 里显示的设备固件版本）
+   - `firmware/main/main.c` → `FIRMWARE_VERSION`（决定设备开机横幅打印的版本）
+   - 三处都从 `V3.8.4` 改成 `V3.8.5`，分别提交（或一次性提交）。
    - ⚠️ 版本号必须比设备当前版本大，否则 App 不提示升级。
 3. **等编译**：去 `Actions` 看 `编译并发布固件`，等它变绿（约 3~5 分钟）。
 
