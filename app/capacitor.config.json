@@ -1,0 +1,13 @@
+{
+  "appId": "cn.family.smartdoor",
+  "appName": "智能门禁",
+  "webDir": "../door_app",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

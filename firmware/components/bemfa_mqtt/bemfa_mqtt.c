@@ -1,0 +1,160 @@
+/* =====================================================================
+ * 【所在层】服务层（components/bemfa_mqtt）
+ * 【职责】封装巴法云 MQTT 客户端：连接、按主题订阅、发布、把消息转交上层回调。
+ * 【被谁调用】main/app_servo.c（set_callback/init/subscribe/publish），
+ *             ota_service.c 通过 bemfa_mqtt_publish 上报升级结果。
+ * 【调用了谁】esp-mqtt（esp_mqtt_client_init/start/subscribe/publish）。
+ * 【关键函数/宏】mqtt_event_handler、subscribe_all、find_topic、
+ *               bemfa_mqtt_init / subscribe / publish，BEMFA_BROKER_URI。
+ * 【新手注意】
+ *   1. 巴法云 ClientID 就是用户私钥，填错会连上但秒断；
+ *   2. 事件里 topic/data 不带 '\0'，必须按 *_len 处理（见 find_topic）；
+ *   3. 回调里不要阻塞，否则 MQTT 心跳发不出去会被服务器踢下线。
+ * ===================================================================== */
+#include "bemfa_mqtt.h"
+#include "esp_log.h"
+#include "mqtt_client.h"
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BEMFA_BROKER_URI  "mqtt://bemfa.com:9501"   /* 巴法云 MQTT 明文端口 */
+#define BEMFA_MAX_TOPICS  8                          /* 最多订阅主题数 */
+
+static const char *TAG = "bemfa_mqtt";
+static esp_mqtt_client_handle_t s_client      = NULL;
+static bemfa_mqtt_cb_t          s_cb          = NULL;
+static volatile bool            s_connected   = false;
+static char                    *s_topics[BEMFA_MAX_TOPICS];  /* 已订阅主题表 */
+static int                      s_topic_count = 0;
+
+/**
+ * 在已注册主题里查找回调 event 的 topic。
+ * 事件里的 topic 不带 '\0'，只能按 topic_len 字节比较。
+ */
+static const char *find_topic(const char *topic, int len)
+{
+    for (int i = 0; i < s_topic_count; i++) {
+        if ((int)strlen(s_topics[i]) == len &&
+            memcmp(s_topics[i], topic, len) == 0) {
+            return s_topics[i];
+        }
+    }
+    return NULL;
+}
+
+/* 重连后把所有已注册主题重新订阅一遍 */
+static void subscribe_all(void)
+{
+    for (int i = 0; i < s_topic_count; i++) {
+        esp_mqtt_client_subscribe(s_client, s_topics[i], 1);
+        ESP_LOGI(TAG, "subscribed: %s", s_topics[i]);
+    }
+}
+
+/**
+ * MQTT 事件回调。
+ * 注意：这里只做「转交」，不做任何耗时操作。
+ */
+static void mqtt_event_handler(void *args, esp_event_base_t base,
+                               int32_t event_id, void *event_data)
+{
+    esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)event_data;
+    switch ((esp_mqtt_event_id_t)event_id) {
+    case MQTT_EVENT_CONNECTED:
+        /* 连接成功：标记状态，并把所有已注册主题补订阅一遍 */
+        s_connected = true;
+        ESP_LOGI(TAG, "[云] 已连接巴法云，可以接收指令了");
+        subscribe_all();          /* 连接成功后统一订阅 */
+        break;
+    case MQTT_EVENT_DISCONNECTED:
+        /* 断线由 esp-mqtt 自动重连，这里只更新状态 */
+        s_connected = false;
+        ESP_LOGW(TAG, "disconnected");
+        break;
+    case MQTT_EVENT_DATA: {
+        /* 1. 匹配是哪个已注册主题 */
+        const char *topic = find_topic(event->topic, event->topic_len);
+        /* 2. 拷贝 payload 到栈缓冲并补 '\0'（截断超长消息，防止溢出） */
+        char buf[384] = { 0 };   /* WEBHOOK 配置最长约 200 字节 */
+        int n = event->data_len;
+        if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+        memcpy(buf, event->data, n);
+        ESP_LOGI(TAG, "[云] 收到指令：topic=%s 内容=%s",
+                 topic ? topic : "?", buf);
+        /* 3. 交给上层回调（topic 为注册表中的固定字符串，可为 NULL） */
+        if (s_cb) {
+            s_cb(topic, buf, n);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+esp_err_t bemfa_mqtt_init(const char *client_id)
+{
+    /* 巴法云认证：ClientID = 用户私钥，username/password 留空 */
+    esp_mqtt_client_config_t cfg = {
+        .broker.address.uri    = BEMFA_BROKER_URI,
+        .credentials.client_id = client_id,
+        .session.keepalive     = 60,
+    };
+    s_client = esp_mqtt_client_init(&cfg);
+    if (!s_client) {
+        /* 分配客户端失败，多为内存不足或参数非法 */
+        ESP_LOGE(TAG, "client init failed");
+        return ESP_FAIL;
+    }
+    /* 注册通配事件，所有 MQTT 事件都进入 mqtt_event_handler */
+    esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID,
+                                   mqtt_event_handler, NULL);
+    return esp_mqtt_client_start(s_client);
+}
+
+esp_err_t bemfa_mqtt_set_callback(bemfa_mqtt_cb_t cb)
+{
+    s_cb = cb;
+    return ESP_OK;
+}
+
+esp_err_t bemfa_mqtt_subscribe(const char *topic)
+{
+    if (!topic) return ESP_ERR_INVALID_ARG;
+
+    if (s_topic_count >= BEMFA_MAX_TOPICS) {
+        /* 订阅表满了：需要调大 BEMFA_MAX_TOPICS */
+        ESP_LOGE(TAG, "topic table full (%d)", BEMFA_MAX_TOPICS);
+        return ESP_ERR_NO_MEM;
+    }
+
+    /* 已存在同名主题则直接返回（幂等） */
+    for (int i = 0; i < s_topic_count; i++) {
+        if (strcmp(s_topics[i], topic) == 0) {
+            return ESP_OK;
+        }
+    }
+
+    char *dup = strdup(topic);
+    if (!dup) {
+        ESP_LOGE(TAG, "strdup failed, out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    s_topics[s_topic_count++] = dup;
+
+    /* 若连接已建立，则补订阅 */
+    if (s_connected && s_client) {
+        esp_mqtt_client_subscribe(s_client, dup, 1);
+        ESP_LOGI(TAG, "subscribed (late): %s", dup);
+    }
+    return ESP_OK;
+}
+
+esp_err_t bemfa_mqtt_publish(const char *topic, const char *data)
+{
+    if (!s_client) return ESP_ERR_INVALID_STATE;
+    /* qos=1，retain=0；返回负值表示发布失败（未连接/队列满） */
+    return esp_mqtt_client_publish(s_client, topic, data, 0, 1, 0) < 0
+               ? ESP_FAIL : ESP_OK;
+}

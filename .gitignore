@@ -1,0 +1,18 @@
+# ===== 敏感配置（含家里 WiFi 密码、巴法云私钥，绝不提交）=====
+firmware/main/app_secrets.h
+
+# ===== ESP-IDF 编译产物 =====
+firmware/build/
+firmware/managed_components/
+firmware/dependencies.lock
+
+# ===== App 本地编译产物（由 Actions 云端编译）=====
+app/android/build/
+app/android/app/build/
+app/android/.gradle/
+app/android/local.properties
+
+# ===== 系统 =====
+.DS_Store
+*.swp
+*.tmp

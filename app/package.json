@@ -1,0 +1,16 @@
+{
+  "name": "smart-door-native",
+  "version": "1.0.0",
+  "private": true,
+  "description": "智能门禁家庭安卓版",
+  "scripts": {
+    "sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0"
+  }
+}

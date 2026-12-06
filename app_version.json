@@ -1,0 +1,6 @@
+{
+  "version": "1.0.7",
+  "file": "smartdoor-latest.apk",
+  "notes": "初始版本；GitHub Actions 首次编译后将自动更新为 v1.0.8，届时 App 升级通道已迁至本仓库。",
+  "release_date": "2026-12-06"
+}

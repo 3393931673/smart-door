@@ -1,0 +1,6 @@
+{
+  "version": "3.8.4",
+  "file": "firmware.bin",
+  "notes": "首次自动编译发布中；GitHub Actions 编译完成后 firmware.bin 将自动出现在本仓库根目录，届时设备可 OTA 升级。",
+  "release_date": "2026-12-06"
+}

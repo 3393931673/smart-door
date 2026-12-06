@@ -1,0 +1,109 @@
+name: 编译并发布固件
+
+# 触发条件：
+#   1. push 到 main，且改了 firmware/ 或 .github/ 下的文件；
+#   2. 手动触发（workflow_dispatch）。
+# 注意：发布产物 firmware.bin / version.json 放在仓库根目录，
+#       它们的变动不在 paths 里，所以 Actions 自动提交产物不会死循环触发。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/**'
+      - '.github/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fw-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 从仓库 Secrets 生成 app_secrets.h（不入库，仅本次编译用）
+      - name: 生成敏感配置 app_secrets.h
+        run: |
+          if [ -z "${{ secrets.WIFI_SSID }}" ] || [ -z "${{ secrets.WIFI_PASSWORD }}" ] || [ -z "${{ secrets.BEMFA_CLIENT_ID }}" ]; then
+            echo "::error::缺少 Secrets：请在仓库 Settings → Secrets 配置 WIFI_SSID / WIFI_PASSWORD / BEMFA_CLIENT_ID"
+            exit 1
+          fi
+          cat > firmware/main/app_secrets.h <<EOF
+          #pragma once
+          #define APP_WIFI_SSID         "${{ secrets.WIFI_SSID }}"
+          #define APP_WIFI_PASSWORD     "${{ secrets.WIFI_PASSWORD }}"
+          #define APP_BEMFA_CLIENT_ID   "${{ secrets.BEMFA_CLIENT_ID }}"
+          EOF
+          echo "已生成 app_secrets.h（值已隐藏）"
+
+      # 用乐鑫官方 ESP-IDF 镜像编译，与本地 idf.py build 等价
+      - name: 编译固件 (ESP-IDF release-v5.2)
+        run: |
+          docker run --rm \
+            -v "$PWD/firmware":/project \
+            -w /project \
+            espressif/idf:release-v5.2 \
+            idf.py build
+
+      - name: 提取版本号
+        id: ver
+        run: |
+          V=$(grep '^#define APP_DIAG_FW_VERSION' firmware/main/app_config.h \
+              | sed -E 's/.*"V?([^"]+)".*/\1/')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "固件版本: $V"
+
+      - name: 生成发布产物
+        run: |
+          cp firmware/build/servo_fingerprint_c3.bin firmware.bin
+          MSG="${{ github.event.head_commit.message }}"
+          [ -z "$MSG" ] && MSG="手动触发"
+          cat > version.json <<EOF
+          {
+            "version": "${{ steps.ver.outputs.version }}",
+            "file": "firmware.bin",
+            "notes": "自动编译发布：${MSG}",
+            "release_date": "$(date +%Y-%m-%d)"
+          }
+          EOF
+          ls -la firmware.bin version.json
+
+      - name: 校验产物
+        run: |
+          test -s firmware.bin || { echo "::error::firmware.bin 为空" && exit 1; }
+          echo "firmware.bin 大小: $(stat -c%s firmware.bin) 字节"
+          echo "内部版本字符串:"
+          strings -a firmware.bin | grep -E '^V3\.' | head -3 || true
+          echo "--- version.json ---"
+          cat version.json
+
+      - name: 提交产物到仓库
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add firmware.bin version.json
+          if git diff --cached --quiet; then
+            echo "产物无变化，跳过提交"
+          else
+            git commit -m "release: 固件 ${{ steps.ver.outputs.version }}（自动编译发布）"
+            git push
+          fi
+
+      - name: 刷新 jsDelivr CDN 缓存
+        run: |
+          REPO="${{ github.repository }}"
+          echo "仓库: $REPO"
+          for f in firmware.bin version.json; do
+            echo "purge $f ..."
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@main/$f" || true
+            echo
+          done
+          echo "缓存刷新请求已发送，最长可能需要 1~2 分钟全球生效"
