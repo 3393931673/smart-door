@@ -69,15 +69,21 @@ jobs:
           cp firmware/build/servo_fingerprint_c3.bin firmware.bin
           MSG="${{ github.event.head_commit.message }}"
           [ -z "$MSG" ] && MSG="手动触发"
-          cat > version.json <<EOF
-          {
-            "version": "${{ steps.ver.outputs.version }}",
-            "file": "firmware.bin",
-            "notes": "自动编译发布：${MSG}",
-            "release_date": "$(date +%Y-%m-%d)"
+          # 用 python 生成 JSON：提交信息可能含换行/引号，直接拼字符串会产生非法 JSON，App 解析会失败
+          python3 - "$MSG" "${{ steps.ver.outputs.version }}" > version.json <<'PY'
+          import json, sys, datetime
+          msg = (sys.argv[1] or "").strip()
+          first = msg.splitlines()[0] if msg else "手动触发"
+          doc = {
+              "version": sys.argv[2],
+              "file": "firmware.bin",
+              "notes": "自动编译发布：" + first[:200],
+              "release_date": datetime.date.today().isoformat(),
           }
-          EOF
+          print(json.dumps(doc, ensure_ascii=False, indent=2))
+          PY
           ls -la firmware.bin version.json
+          cat version.json
 
       - name: 校验产物
         run: |

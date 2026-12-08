@@ -109,15 +109,21 @@ jobs:
         run: |
           MSG="${{ github.event.head_commit.message }}"
           [ -z "$MSG" ] && MSG="手动触发"
-          cat > app_version.json <<EOF
-          {
-            "version": "${{ steps.ver.outputs.version }}",
-            "file": "smartdoor-latest.apk",
-            "notes": "自动编译发布：${MSG}",
-            "release_date": "$(date +%Y-%m-%d)"
+          # 用 python 生成 JSON，避免提交信息里的换行/引号导致清单非法、App 解析失败
+          python3 - "$MSG" "${{ steps.ver.outputs.version }}" > app_version.json <<'PY'
+          import json, sys, datetime
+          msg = (sys.argv[1] or "").strip()
+          first = msg.splitlines()[0] if msg else "手动触发"
+          doc = {
+              "version": sys.argv[2],
+              "file": "smartdoor-latest.apk",
+              "notes": "自动编译发布：" + first[:200],
+              "release_date": datetime.date.today().isoformat(),
           }
-          EOF
+          print(json.dumps(doc, ensure_ascii=False, indent=2))
+          PY
           ls -la smartdoor-latest.apk app_version.json
+          cat app_version.json
 
       - name: 提交产物到仓库
         run: |
