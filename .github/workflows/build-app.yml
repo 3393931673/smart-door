@@ -134,8 +134,14 @@ jobs:
             echo "产物无变化，跳过提交"
           else
             git commit -m "release: App ${{ steps.ver.outputs.version }}（自动编译发布）"
-            git pull --rebase origin main
-            git push
+            # 固件/App 两个工作流会同时提交产物，push 可能因并发被拒，重试即可
+            ok=0
+            for i in 1 2 3 4 5; do
+              git pull --rebase origin main || true
+              if git push origin main; then ok=1; break; fi
+              echo "推送冲突，重试 $i"; sleep 3
+            done
+            [ "$ok" = "1" ] || { echo "::error::产物推送失败"; exit 1; }
           fi
 
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
