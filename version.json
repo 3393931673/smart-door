@@ -1,6 +1,6 @@
 {
   "version": "3.8.7",
   "file": "firmware.bin",
-  "notes": "自动编译发布：fix(ci): release 标签推送改为指向最新 main 并重试，避免固件/App 两个工作流并发互相覆盖",
+  "notes": "自动编译发布：fix(ci): 产物提交推送增加并发重试，避免固件/App 同时 push 被拒",
   "release_date": "2026-12-08"
 }
