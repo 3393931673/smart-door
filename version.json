@@ -1,15 +1,10 @@
 {
   "version": "3.8.7",
   "file": "firmware.bin",
-  "notes": "自动编译发布：fix(firmware): CI 强制 set-target esp32c3，并同步 V3.8.7 源码
+  "notes": "自动编译发布：fix(firmware): 诊断日志组件的版本号同步为 V3.8.7，CI 增加版本字符串一致性校验
 
-根本原因：仓库不含 sdkconfig（被 gitignore），CI 只跑 idf.py build，
-默认按 ESP32 编译，产物 chip ID=0，ESP32-C3 设备（要求 chip ID=5）拒绝升级。
-
-- build.yml 编译步骤改为 idf.py set-target esp32c3 && idf.py build
-- build.yml 校验产物时解析镜像头，chip_id 必须为 5，否则 CI 失败
-- 同步 V3.8.7：默认设置密码 800367、MQTT 日志密码打码、
-  指纹录入强制 10 次、冷却期日志修正（来源：飞书 3.8.6/3.8.7 源码包）
-- 版本号三处同步为 V3.8.7（app_config.h / app_servo.c / main.c）",
+diag_upload.c 里的 APP_DIAG_FW_VERSION 回退值仍是 V3.8.4，导致飞书告警/诊断日志显示旧版本。
+- 改为 V3.8.7
+- CI 校验 firmware.bin 内所有 V3.x.y 字符串必须等于当前版本，防止再漏改",
   "release_date": "2026-12-08"
 }
