@@ -1,15 +1,15 @@
 {
-  "version": "3.8.5",
+  "version": "3.8.7",
   "file": "firmware.bin",
-  "notes": "自动编译发布：fix(release): 下载地址从 @main 切换到 @release tag，解决 jsDelivr 缓存导致升级页不弹
+  "notes": "自动编译发布：fix(firmware): CI 强制 set-target esp32c3，并同步 V3.8.7 源码
 
-根因：jsDelivr 对分支 @main 的版本解析缓存最长 24h，purge 清不掉，
-App/设备读到的仍是旧版本 → 检测不到更新 → 不弹升级页。
-实测 @release tag 无此延迟，立即生效。
+根本原因：仓库不含 sdkconfig（被 gitignore），CI 只跑 idf.py build，
+默认按 ESP32 编译，产物 chip ID=0，ESP32-C3 设备（要求 chip ID=5）拒绝升级。
 
-- App: OTA_BASE_URL / UPDATE_HOST_PREFIX 切到 @release；版本 1.2.0 → 1.2.1
-- 固件: APP_OTA_FIRMWARE_URL 切到 @release；版本 V3.8.4 → V3.8.5（三处同步）
-- 工作流: 提交产物后新增「移动 release tag 到 HEAD + purge @release」
-- App 上传固件流程: 上传后移动 release tag 到 main HEAD，让 @release 立即指向新内容",
-  "release_date": "2026-12-06"
+- build.yml 编译步骤改为 idf.py set-target esp32c3 && idf.py build
+- build.yml 校验产物时解析镜像头，chip_id 必须为 5，否则 CI 失败
+- 同步 V3.8.7：默认设置密码 800367、MQTT 日志密码打码、
+  指纹录入强制 10 次、冷却期日志修正（来源：飞书 3.8.6/3.8.7 源码包）
+- 版本号三处同步为 V3.8.7（app_config.h / app_servo.c / main.c）",
+  "release_date": "2026-12-08"
 }
