@@ -1,6 +1,6 @@
 {
   "version": "1.2.1",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：fix(ci): version.json/app_version.json 改用 python 生成合法 JSON",
+  "notes": "自动编译发布：fix(ci): release 标签推送改为指向最新 main 并重试，避免固件/App 两个工作流并发互相覆盖",
   "release_date": "2026-12-08"
 }
