@@ -95,6 +95,13 @@ jobs:
           PY
           echo "--- version.json ---"
           cat version.json
+          # 固件内所有 V3.x.y 字符串必须与版本号一致，防止某个模块漏改（例如诊断日志里的旧版本号）
+          V="${{ steps.ver.outputs.version }}"
+          BAD=$(strings -a firmware.bin | grep -E '^V3\.[0-9]+\.[0-9]+$' | sort -u | grep -vx "V$V" || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::固件内存在与版本号 V$V 不一致的字符串: $BAD"
+            exit 1
+          fi
 
       - name: 提交产物到仓库
         run: |
