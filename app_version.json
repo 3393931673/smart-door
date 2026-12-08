@@ -1,10 +1,6 @@
 {
   "version": "1.2.1",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：fix(firmware): 诊断日志组件的版本号同步为 V3.8.7，CI 增加版本字符串一致性校验
-
-diag_upload.c 里的 APP_DIAG_FW_VERSION 回退值仍是 V3.8.4，导致飞书告警/诊断日志显示旧版本。
-- 改为 V3.8.7
-- CI 校验 firmware.bin 内所有 V3.x.y 字符串必须等于当前版本，防止再漏改",
+  "notes": "自动编译发布：fix(ci): version.json/app_version.json 改用 python 生成合法 JSON",
   "release_date": "2026-12-08"
 }
