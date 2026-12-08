@@ -126,12 +126,19 @@ jobs:
       # 每次发版把 release tag 移到最新 commit，再 purge @release。
       - name: 移动 release 标签并刷新 CDN
         run: |
-          git tag -f release HEAD
-          git push origin release --force
+          # 固件/App 两个工作流会同时跑，可能同时推 release；重试并始终指向最新 main，避免互相覆盖
+          ok=0
+          for i in 1 2 3 4 5; do
+            git fetch origin main --force
+            git tag -f release origin/main
+            if git push origin release --force; then ok=1; break; fi
+            echo "release 标签推送冲突，重试 $i"; sleep 3
+          done
+          [ "$ok" = "1" ] || { echo "::error::release 标签推送失败"; exit 1; }
           REPO="${{ github.repository }}"
           for f in firmware.bin version.json; do
             echo "purge @release/$f ..."
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true
             echo
           done
-          echo "release tag 已移到 HEAD，CDN @release 缓存刷新请求已发送"
+          echo "release tag 已指向最新 main，CDN @release 缓存刷新请求已发送"

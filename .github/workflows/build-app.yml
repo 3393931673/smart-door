@@ -141,8 +141,15 @@ jobs:
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
       - name: 移动 release 标签并刷新 CDN
         run: |
-          git tag -f release HEAD
-          git push origin release --force
+          # 固件/App 两个工作流会同时跑，可能同时推 release；重试并始终指向最新 main，避免互相覆盖
+          ok=0
+          for i in 1 2 3 4 5; do
+            git fetch origin main --force
+            git tag -f release origin/main
+            if git push origin release --force; then ok=1; break; fi
+            echo "release 标签推送冲突，重试 $i"; sleep 3
+          done
+          [ "$ok" = "1" ] || { echo "::error::release 标签推送失败"; exit 1; }
           REPO="${{ github.repository }}"
           for f in smartdoor-latest.apk app_version.json; do
             echo "purge @release/$f ..."
