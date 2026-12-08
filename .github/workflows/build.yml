@@ -45,13 +45,16 @@ jobs:
           echo "已生成 app_secrets.h（值已隐藏）"
 
       # 用乐鑫官方 ESP-IDF 镜像编译，与本地 idf.py build 等价
+      # 必须显式 set-target esp32c3：仓库里不含 sdkconfig（被 gitignore），
+      # 直接 idf.py build 会按默认目标 ESP32 编译，产物 chip ID=0，
+      # 设备（ESP32-C3，要求 chip ID=5）会拒绝升级。
       - name: 编译固件 (ESP-IDF release-v5.2)
         run: |
           docker run --rm \
             -v "$PWD/firmware":/project \
             -w /project \
             espressif/idf:release-v5.2 \
-            idf.py build
+            bash -c "idf.py set-target esp32c3 && idf.py build"
 
       - name: 提取版本号
         id: ver
@@ -82,6 +85,14 @@ jobs:
           echo "firmware.bin 大小: $(stat -c%s firmware.bin) 字节"
           echo "内部版本字符串:"
           strings -a firmware.bin | grep -E '^V3\.' | head -3 || true
+          # 镜像头偏移 12 的 uint16 是 chip ID：ESP32-C3=5（字节 05 00），ESP32=0
+          python3 - <<'PY'
+          d = open('firmware.bin', 'rb').read(16)
+          chip = d[12] | (d[13] << 8)
+          print('magic=0x%02X chip_id=%d' % (d[0], chip))
+          if d[0] != 0xE9 or chip != 5:
+              raise SystemExit('::error::固件芯片型号错误，应为 ESP32-C3(chip_id=5)，实际 chip_id=%d' % chip)
+          PY
           echo "--- version.json ---"
           cat version.json
 

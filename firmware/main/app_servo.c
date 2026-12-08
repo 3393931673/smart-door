@@ -66,7 +66,7 @@ typedef enum {
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.5"
+#define APP_FW_VERSION         "V3.8.7"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -534,7 +534,11 @@ static void do_fp_enroll(const char *name)
 
     /* 录入期间暂停后台扫描，避免抢 UART 和图像缓冲区 */
     fp_pause_scan();
-    ret = fingerprint_driver_enroll(page, (int)fingerprint_driver_enroll_times(),
+    /* 模块参数表里的注册次数只是模组建议值，这里强制用 10 次，
+       避免模组返回 5 时改动不生效 */
+    ESP_LOGI(TAG, "[指纹] 本次录入采集 %d 次（模组参数表建议 %u 次）",
+             APP_FP_ENROLL_SAMPLES, (unsigned)fingerprint_driver_enroll_times());
+    ret = fingerprint_driver_enroll(page, APP_FP_ENROLL_SAMPLES,
                                     APP_FP_ENROLL_TIMEOUT_MS);
     /* 先显示结果灯（成功绿/失败黄，1 秒后灭），再恢复扫描 */
     fingerprint_driver_led_feedback(ret == ESP_OK);
@@ -1008,15 +1012,16 @@ static void fp_scan_task(void *arg)
         s_fp_scanning = false;
 
         if (ret == ESP_OK) {
-            /* 比对成功：投递开门指令 */
-            ESP_LOGI(TAG, "[指纹] 识别成功：编号=%u 分数=%u，触发开门",
-                     (unsigned)page_id, (unsigned)score);
+            /* 比对成功：先判冷却再决定是否投递，避免日志先说开门再被忽略 */
             if (xTaskGetTickCount() < s_fp_cooldown) {
-                /* 开门动作+保持时间还没结束，手指可能还没拿开，忽略本次识别 */
-                ESP_LOGI(TAG, "[指纹] 冷却中，忽略本次识别");
+                /* 开门保持时间+3秒还没结束，手指可能还没拿开，本次不触发 */
+                ESP_LOGI(TAG, "[指纹] 识别成功：编号=%u 分数=%u，但冷却中，本次不开门",
+                         (unsigned)page_id, (unsigned)score);
             } else if (!enqueue_trigger("fingerprint")) {
                 ESP_LOGW(TAG, "busy, fingerprint trigger dropped");
             } else {
+                ESP_LOGI(TAG, "[指纹] 识别成功：编号=%u 分数=%u，触发开门",
+                         (unsigned)page_id, (unsigned)score);
                 /* 冷却 = 保持时间 + 3 秒，保证关门后手拿开了才会再次触发 */
                 s_fp_cooldown = xTaskGetTickCount() +
                                 pdMS_TO_TICKS(s_config.hold_ms + 3000);

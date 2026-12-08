@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "mqtt_client.h"
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +28,32 @@ static bemfa_mqtt_cb_t          s_cb          = NULL;
 static volatile bool            s_connected   = false;
 static char                    *s_topics[BEMFA_MAX_TOPICS];  /* 已订阅主题表 */
 static int                      s_topic_count = 0;
+
+/**
+ * 把指令里的密码段打码后再打印，避免密码出现在串口日志和诊断日志里。
+ * 指令格式约定为 "cmd:password:其余参数"，只隐藏第一个和第二个冒号之间那段；
+ * 如果格式不符（没有两个冒号），则整体不显示，只报字节数。
+ */
+static void mask_payload(const char *in, int len, char *out, size_t out_size)
+{
+    int c1 = -1, c2 = -1, colons = 0;
+    for (int i = 0; i < len; i++) {
+        if (in[i] == ':') {
+            colons++;
+            if (colons == 1) {
+                c1 = i;
+            } else if (colons == 2) {
+                c2 = i;
+                break;
+            }
+        }
+    }
+    if (c1 < 0 || c2 < 0) {
+        snprintf(out, out_size, "<%d 字节，内容已隐藏>", len);
+        return;
+    }
+    snprintf(out, out_size, "%.*s:***%s", c1 + 1, in, in + c2);
+}
 
 /**
  * 在已注册主题里查找回调 event 的 topic。
@@ -80,8 +107,10 @@ static void mqtt_event_handler(void *args, esp_event_base_t base,
         int n = event->data_len;
         if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
         memcpy(buf, event->data, n);
+        char masked[384];
+        mask_payload(buf, n, masked, sizeof(masked));
         ESP_LOGI(TAG, "[云] 收到指令：topic=%s 内容=%s",
-                 topic ? topic : "?", buf);
+                 topic ? topic : "?", masked);
         /* 3. 交给上层回调（topic 为注册表中的固定字符串，可为 NULL） */
         if (s_cb) {
             s_cb(topic, buf, n);

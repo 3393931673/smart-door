@@ -83,7 +83,7 @@
 #define FP_MAX_PAYLOAD          256
 #define FP_MAX_SAMPLES          10     /* 小面积模组手册建议注册 5~10 次 */
 #define FP_DEFAULT_CAPACITY     50
-#define FP_DEFAULT_ENROLL_TIMES 5
+#define FP_DEFAULT_ENROLL_TIMES 10
 
 static const char *TAG = "fp_drv";
 static uart_port_t s_uart_num;

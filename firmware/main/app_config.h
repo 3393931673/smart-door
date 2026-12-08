@@ -69,7 +69,7 @@
 /* 首次启动的默认值；App 修改后由单片机保存到 NVS，重启仍生效 */
 #define APP_DEFAULT_ANGLE_ACTIVE 90
 #define APP_DEFAULT_HOLD_MS    5000
-#define APP_DEFAULT_CFG_PASSWORD "123456"
+#define APP_DEFAULT_CFG_PASSWORD "800367"   /* 安全加固：替换原弱默认密码，装好后请在 App 里改成自己的 */
 #define APP_CFG_PASSWORD_MAX_LEN 16
 #define APP_CFG_HOLD_MIN_SEC   1
 #define APP_CFG_HOLD_MAX_SEC   60
@@ -100,6 +100,7 @@
 #define APP_FP_MAX_TEMPLATES  50       /* ZW101 容量 50 枚 */
 #define APP_FP_SCAN_TIMEOUT_MS 3000    /* 单次等待手指的最长时间 */
 #define APP_FP_ENROLL_TIMEOUT_MS 15000 /* 录入时每一步等待手指/移开的时间 */
+#define APP_FP_ENROLL_SAMPLES    10     /* 强制录入采集次数：小面积模组用满 10 次，扩大模板覆盖 */
 
 /* 巴法云控制指令（payload 原样下发即可） */
 #define FP_CMD_ENROLL         "FP_ENROLL"   /* 录入一枚新指纹 */
@@ -120,4 +121,4 @@
 #define APP_BEMFA_TOPIC_LOG       "servo004"
 /* 飞书自定义机器人 webhook 前缀（实际地址由 App 写入 NVS，不硬编码） */
 #define APP_DIAG_WEBHOOK_PREFIX   "https://open.feishu.cn/open-apis/bot/v2/hook/"
-#define APP_DIAG_FW_VERSION       "V3.8.5"
+#define APP_DIAG_FW_VERSION       "V3.8.7"
