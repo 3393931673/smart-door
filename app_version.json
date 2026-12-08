@@ -1,6 +1,6 @@
 {
   "version": "1.2.1",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：fix(ci): release 标签改为删除后重建并 purge 标签根路径（jsDelivr 会缓存标签解析，移动标签不生效）",
+  "notes": "自动编译发布：fix(ci): 产物提交推送增加并发重试，避免固件/App 同时 push 被拒",
   "release_date": "2026-12-08"
 }
