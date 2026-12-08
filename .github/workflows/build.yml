@@ -124,21 +124,25 @@ jobs:
 
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
       # 每次发版把 release tag 移到最新 commit，再 purge @release。
-      - name: 移动 release 标签并刷新 CDN
+      - name: 发布 release 标签并刷新 CDN
         run: |
-          # 固件/App 两个工作流会同时跑，可能同时推 release；重试并始终指向最新 main，避免互相覆盖
+          # jsDelivr 会长期缓存“标签→提交”的解析结果，单纯移动标签不会生效。
+          # 必须删除后重建同名标签，再 purge 标签根路径和文件。
           ok=0
           for i in 1 2 3 4 5; do
             git fetch origin main --force
-            git tag -f release origin/main
-            if git push origin release --force; then ok=1; break; fi
-            echo "release 标签推送冲突，重试 $i"; sleep 3
+            TARGET=$(git rev-parse origin/main)
+            git push origin ":refs/tags/release" || true
+            git tag -f release "$TARGET"
+            if git push origin release; then ok=1; break; fi
+            echo "release 标签发布冲突，重试 $i"; sleep 3
           done
-          [ "$ok" = "1" ] || { echo "::error::release 标签推送失败"; exit 1; }
+          [ "$ok" = "1" ] || { echo "::error::release 标签发布失败"; exit 1; }
           REPO="${{ github.repository }}"
+          curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" || true
           for f in firmware.bin version.json; do
             echo "purge @release/$f ..."
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true
             echo
           done
-          echo "release tag 已指向最新 main，CDN @release 缓存刷新请求已发送"
+          echo "release 标签已重建并指向最新 main"
