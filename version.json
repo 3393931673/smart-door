@@ -1,6 +1,6 @@
 {
-  "version": "3.8.7",
+  "version": "3.8.8",
   "file": "firmware.bin",
-  "notes": "自动编译发布：fix(ci): 产物提交推送增加并发重试，避免固件/App 同时 push 被拒",
-  "release_date": "2026-12-08"
+  "notes": "自动编译发布：fix(diag): 剥掉 LOG_DUMP/WEBHOOK/WEBHOOK_TEST 命令前缀，修复拉取日志与 Webhook 密码校验失败（V3.8.8）",
+  "release_date": "2026-12-09"
 }
