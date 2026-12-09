@@ -121,4 +121,4 @@
 #define APP_BEMFA_TOPIC_LOG       "servo004"
 /* 飞书自定义机器人 webhook 前缀（实际地址由 App 写入 NVS，不硬编码） */
 #define APP_DIAG_WEBHOOK_PREFIX   "https://open.feishu.cn/open-apis/bot/v2/hook/"
-#define APP_DIAG_FW_VERSION       "V3.8.7"
+#define APP_DIAG_FW_VERSION       "V3.8.8"

@@ -27,7 +27,7 @@ static const char *TAG = "main";
  * 【注意】app_servo.c 里也有一个 APP_FW_VERSION，发版时两处必须保持一致！
  *         开机横幅看这里的 FIRMWARE_VERSION，设备信息上报看 APP_FW_VERSION。
  * ===================================================================== */
-#define FIRMWARE_VERSION   "V3.8.7"
+#define FIRMWARE_VERSION   "V3.8.8"
 #define FIRMWARE_BUILD     (__DATE__ " " __TIME__)
 
 /**

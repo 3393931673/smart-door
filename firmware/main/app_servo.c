@@ -66,7 +66,7 @@ typedef enum {
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.7"
+#define APP_FW_VERSION         "V3.8.8"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -1091,30 +1091,33 @@ static void on_bemfa_message(const char *topic, const char *data, int data_len)
         return;
     }
 
-    /* 远程诊断：拉取日志 */
+    /* 远程诊断：拉取日志（入队前剥掉 "LOG_DUMP:" 前缀，解析函数按 pwd:page:req 处理） */
     if (data_len >= 9 && memcmp(data, "LOG_DUMP:", 9) == 0) {
         char payload[320];
-        if (data_len >= (int)sizeof(payload)) return;
-        memcpy(payload, data, data_len);
-        payload[data_len] = '\0';
+        const int off = 9;
+        if (data_len - off >= (int)sizeof(payload)) return;
+        memcpy(payload, data + off, data_len - off);
+        payload[data_len - off] = '\0';
         enqueue_cmd(CMD_DIAG_DUMP, "mqtt", payload);
         return;
     }
-    /* 远程诊断：保存飞书 webhook（URL 放在最后，允许包含 ':'） */
+    /* 远程诊断：保存飞书 webhook（入队前剥掉 "WEBHOOK:" 前缀；URL 放最后，允许含 ':'） */
     if (data_len >= 8 && memcmp(data, "WEBHOOK:", 8) == 0) {
         char payload[320];
-        if (data_len >= (int)sizeof(payload)) return;
-        memcpy(payload, data, data_len);
-        payload[data_len] = '\0';
+        const int off = 8;
+        if (data_len - off >= (int)sizeof(payload)) return;
+        memcpy(payload, data + off, data_len - off);
+        payload[data_len - off] = '\0';
         enqueue_cmd(CMD_WEBHOOK_SET, "mqtt", payload);
         return;
     }
-    /* 远程诊断：飞书测试消息 */
+    /* 远程诊断：飞书测试消息（入队前剥掉 "WEBHOOK_TEST:" 前缀） */
     if (data_len >= 13 && memcmp(data, "WEBHOOK_TEST:", 13) == 0) {
         char payload[160];
-        if (data_len >= (int)sizeof(payload)) return;
-        memcpy(payload, data, data_len);
-        payload[data_len] = '\0';
+        const int off = 13;
+        if (data_len - off >= (int)sizeof(payload)) return;
+        memcpy(payload, data + off, data_len - off);
+        payload[data_len - off] = '\0';
         enqueue_cmd(CMD_WEBHOOK_TEST, "mqtt", payload);
         return;
     }
