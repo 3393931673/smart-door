@@ -209,6 +209,14 @@
     <div class="status" id="otaStatus"></div>
   </div>
   <div class="card">
+    <h2>App 更新</h2>
+    <div class="info-row"><span>当前版本</span><b id="appVerCurrent">--</b></div>
+    <div class="info-row" id="appVerNewRow" hidden><span>最新版本</span><b id="appVerNew">--</b></div>
+    <button class="save-btn secondary-btn" id="appVerCheckBtn" style="width:100%;">检查 App 更新</button>
+    <p class="tip" style="text-align:left;margin:8px 0 0;">打开 App 会自动检查一次；没弹出来就点这里手动检查。</p>
+    <div class="status" id="appVerStatus"></div>
+  </div>
+  <div class="card">
     <h2>管理员诊断</h2>
     <p class="sub" style="text-align:left;margin:0;">仅设置密码验证后可见；严重错误会同时发飞书机器人。</p>
     <div class="info-row"><span>重启原因</span><b id="diagReset">--</b></div>
@@ -344,7 +352,7 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.2.3';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -430,21 +438,29 @@ function appUpdateDownloadUrl() {
 }
 
 async function checkAppUpdate(manual) {
+  const st = $('appVerStatus');
   try {
+    if (manual && st) setMessage(st, '正在检查…', false);
     const text = await httpGetText(APP_UPDATE_MANIFEST_URL);
     const info = JSON.parse(text);
-    if (!info || !info.version) return;
-    if (!isNewerVersion(info.version, APP_VERSION)) {
-      if (manual) alert('当前已是最新版本 v' + APP_VERSION);
-      return;
-    }
+    if (!info || !info.version) throw new Error('bad manifest');
+    const newer = isNewerVersion(info.version, APP_VERSION);
+    if (st) setMessage(st, newer ? ('发现新版本 v' + info.version) : ('当前已是最新版本 v' + APP_VERSION), false);
+    if (!newer) return;
     appUpdateInfo = info;
     $('appUpdateCurrent').textContent = 'v' + APP_VERSION;
     $('appUpdateLatest').textContent = 'v' + String(info.version).replace(/^v/i, '');
     $('appUpdateText').textContent = info.notes || '检测到新版本，是否更新？';
-    if (!$('appUpdateDialog').open) $('appUpdateDialog').showModal();
+    if ($('appVerNewRow')) { $('appVerNew').textContent = 'v' + String(info.version).replace(/^v/i, ''); $('appVerNewRow').hidden = false; }
+    /* 防止其它对话框（如连接设置）开着时 showModal 抛错导致本次检查静默失败 */
+    const anyOpen = Array.from(document.querySelectorAll('dialog')).some(d => d.open && d.id !== 'appUpdateDialog');
+    if (!$('appUpdateDialog').open) {
+      if (anyOpen) setTimeout(() => { try { $('appUpdateDialog').showModal(); } catch (e) {} }, 2500);
+      else $('appUpdateDialog').showModal();
+    }
   } catch (e) {
-    if (manual) alert('检查更新失败，请检查手机网络');
+    if (st) setMessage(st, '检查失败，请检查手机网络后重试', true);
+    else if (manual) alert('检查更新失败，请检查手机网络');
   }
 }
 
@@ -858,6 +874,7 @@ function showConfigView() {
   setFpMsg('', false);
   refreshFpList(true);
   loadOtaFileCard();
+  checkAppUpdate(false);  /* 进设置时顺手检查一次 App 更新 */
   refreshDeviceInfo().then(() => checkOta(true)).then(() => {
     refreshDiagInfo();
     pullDiag(0);
@@ -1440,6 +1457,8 @@ $('saveConnectionBtn').addEventListener('click', () => {
 
 $('appUpdateLaterBtn').addEventListener('click', () => $('appUpdateDialog').close());
 $('appUpdateNowBtn').addEventListener('click', openAppUpdate);
+if ($('appVerCurrent')) $('appVerCurrent').textContent = 'v' + APP_VERSION;
+if ($('appVerCheckBtn')) $('appVerCheckBtn').addEventListener('click', () => checkAppUpdate(true));
 /* 安卓打开页面时自动检查一次；有更高版本就弹“是否更新” */
 if (/Android/i.test(navigator.userAgent)) {
   window.addEventListener('load', () => setTimeout(() => checkAppUpdate(false), 1000));
