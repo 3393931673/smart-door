@@ -1,6 +1,6 @@
 {
-  "version": "3.8.8",
+  "version": "3.8.9",
   "file": "firmware.bin",
-  "notes": "自动编译发布：fix(diag): 剥掉 LOG_DUMP/WEBHOOK/WEBHOOK_TEST 命令前缀，修复拉取日志与 Webhook 密码校验失败（V3.8.8）",
-  "release_date": "2026-12-09"
+  "notes": "自动编译发布：feat(activity): App 主页新增「设备动态」实时列表；固件补报指纹成功/失败与上线信息，OTA 结果改发 servo003（V3.8.9 / App 1.2.2）",
+  "release_date": "2026-12-10"
 }
