@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：fix(ci): 产物提交推送增加并发重试，避免固件/App 同时 push 被拒",
-  "release_date": "2026-12-08"
+  "notes": "自动编译发布：fix(app): 设备动态文案去掉 ?? 语法，兼容老 WebView",
+  "release_date": "2026-12-10"
 }
