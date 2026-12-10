@@ -589,13 +589,16 @@ function feedClock(d) {
   return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
+/* 兼容老 WebView：不用 ?? 语法，缺字段统一显示 ? */
+function orQ(v) { return (v === undefined || v === null) ? '?' : v; }
+
 /* 设备主动上报的 JSON 事件 -> 一句人话；返回 null 表示不展示 */
 function describeEvent(obj) {
   if (!obj) return null;
   if (obj.status) {
     const src = obj.source === 'fingerprint' ? '指纹' : (obj.source === 'mqtt' ? '手机' : (obj.source || ''));
     if (obj.status === '开门') {
-      return { text: (src ? src + '开门' : '开门') + '（' + (obj.angle ?? '?') + '°）', level: 'ok' };
+      return { text: (src ? src + '开门' : '开门') + '（' + orQ(obj.angle) + '°）', level: 'ok' };
     }
     if (obj.status === '关门') return { text: '门已关闭', level: 'info' };
   }
@@ -603,15 +606,15 @@ function describeEvent(obj) {
     case 'INFO':
       return { text: '设备上线（固件 ' + (obj.fw || '--') + '）', level: 'ok' };
     case 'FP_MATCH':
-      if (obj.result === 'ok') return { text: '指纹识别成功 · 编号 ' + (obj.page ?? '?'), level: 'ok' };
+      if (obj.result === 'ok') return { text: '指纹识别成功 · 编号 ' + orQ(obj.page), level: 'ok' };
       return { text: '指纹识别失败：不在指纹库中', level: 'warn' };
     case 'FP_ENROLL':
-      if (obj.result === 'ok') return { text: '指纹录入成功 · 编号 ' + (obj.page ?? '?'), level: 'ok' };
+      if (obj.result === 'ok') return { text: '指纹录入成功 · 编号 ' + orQ(obj.page), level: 'ok' };
       if (obj.result === 'library_full') return { text: '指纹库已满，无法继续录入', level: 'warn' };
       if (obj.result === 'not_ready') return { text: '指纹模块未就绪', level: 'err' };
       return { text: '指纹录入失败（' + obj.result + '）', level: 'warn' };
     case 'FP_DEL':
-      if (obj.result === 'ok') return { text: '已删除指纹 · 编号 ' + (obj.page ?? '?'), level: 'info' };
+      if (obj.result === 'ok') return { text: '已删除指纹 · 编号 ' + orQ(obj.page), level: 'info' };
       return { text: '删除指纹失败', level: 'warn' };
     case 'FP_CLEAR':
       if (obj.result === 'ok') return { text: '指纹库已清空', level: 'warn' };
