@@ -112,7 +112,9 @@
 /* ============ OTA 远程升级 ============ */
 #define APP_BEMFA_TOPIC_OTA     "servo002/ota"
 #define OTA_CMD_START           "OTA_START"
-#define APP_BEMFA_TOPIC_OTA_REPORT "servo002/ota_report"
+/* 升级结果上报主题：与设备状态统一发到 servo003（App 活动流订阅它）。
+   注意 servo002/ota_report 这类子主题若没在巴法云控制台创建，消息会被丢弃，所以不用它。 */
+#define APP_BEMFA_TOPIC_OTA_REPORT "servo003"
 /* HTTP OTA 固件下载地址（替换为你的固件服务器地址） */
 #define APP_OTA_FIRMWARE_URL    "https://cdn.jsdelivr.net/gh/3393931673/smart-door@release/firmware.bin"
 
@@ -121,4 +123,4 @@
 #define APP_BEMFA_TOPIC_LOG       "servo004"
 /* 飞书自定义机器人 webhook 前缀（实际地址由 App 写入 NVS，不硬编码） */
 #define APP_DIAG_WEBHOOK_PREFIX   "https://open.feishu.cn/open-apis/bot/v2/hook/"
-#define APP_DIAG_FW_VERSION       "V3.8.8"
+#define APP_DIAG_FW_VERSION       "V3.8.9"

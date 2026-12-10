@@ -32,9 +32,9 @@
   .gear-btn svg { display: block; width: 100%; height: 100%; }
   .sub { color: #94a3b8; font-size: 13px; margin: 10px auto 0; text-align: center; }
   #mainView { min-height: calc(100vh - 76px); display: flex; flex-direction: column; }
-  .door-wrap { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; width: 100%; }
+  .door-wrap { flex: 0 0 auto; display: flex; flex-direction: column; justify-content: center; align-items: center; width: 100%; padding: 22px 0 6px; }
   #openBtn {
-    width: min(66vw, 250px); height: min(66vw, 250px); border-radius: 50%;
+    width: min(56vw, 210px); height: min(56vw, 210px); border-radius: 50%;
     border: 1px solid rgba(255,255,255,.28);
     background: linear-gradient(145deg, #38bdf8, #2563eb 60%, #1d4ed8);
     color: white; font-size: 34px; font-weight: 700; letter-spacing: 4px;
@@ -114,6 +114,29 @@
   .diag-E { color: #fca5a5; }
   .diag-W { color: #fcd34d; }
   .diag-I { color: #93c5fd; }
+  .feed-card { margin-top: 14px; }
+  .feed-head { display: flex; align-items: center; justify-content: space-between; }
+  .feed-head h2 { margin: 0; }
+  .feed-live { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #4ade80; }
+  .feed-live::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%;
+    background: #4ade80; box-shadow: 0 0 8px #4ade80; animation: feedPulse 1.8s infinite;
+  }
+  @keyframes feedPulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+  .feed-list { margin-top: 8px; max-height: 300px; overflow-y: auto; }
+  .feed-item {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 9px 0; border-bottom: 1px solid rgba(255,255,255,.07);
+    font-size: 14px; line-height: 1.5;
+  }
+  .feed-item:last-child { border-bottom: 0; }
+  .feed-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: #60a5fa; }
+  .feed-dot.ok { background: #4ade80; }
+  .feed-dot.warn { background: #fbbf24; }
+  .feed-dot.err { background: #f87171; }
+  .feed-text { flex: 1; color: #e5e7eb; word-break: break-all; }
+  .feed-time { flex: 0 0 auto; color: #64748b; font-size: 12px; margin-top: 2px; }
+  .feed-empty { color: #64748b; font-size: 13px; text-align: center; margin: 14px 0 4px; }
 </style>
 </head>
 <body>
@@ -136,6 +159,16 @@
   <div class="door-wrap">
     <button id="openBtn">开门</button>
     <div class="status" id="status">点击按钮，远程开门</div>
+  </div>
+
+  <div class="card feed-card">
+    <div class="feed-head">
+      <h2>设备动态</h2>
+      <span class="feed-live" id="feedLive">实时</span>
+    </div>
+    <div class="feed-list" id="feedList">
+      <p class="feed-empty" id="feedEmpty">暂无动态，开门、按指纹或修改设置后会显示在这里</p>
+    </div>
   </div>
 
   <p class="tip">私钥只保存在本机浏览器；设置密码不保存在 App。指纹管理在齿轮 → 密码验证后的设置页。</p>
@@ -311,7 +344,7 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -541,6 +574,129 @@ async function pollDoorStatus() {
   if (!openedShown) {
     showStatus('已发送；暂未收到门状态（' + (lastFetchInfo || '无回复') + '）', false);
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* 设备动态：把设备上报到 servo003 的事件翻译成人话，滚动显示             */
+/* ------------------------------------------------------------------ */
+const FEED_MAX = 40;
+let feedItems = [];
+let feedSeen = {};
+let feedTimer = null;
+
+function feedClock(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+/* 设备主动上报的 JSON 事件 -> 一句人话；返回 null 表示不展示 */
+function describeEvent(obj) {
+  if (!obj) return null;
+  if (obj.status) {
+    const src = obj.source === 'fingerprint' ? '指纹' : (obj.source === 'mqtt' ? '手机' : (obj.source || ''));
+    if (obj.status === '开门') {
+      return { text: (src ? src + '开门' : '开门') + '（' + (obj.angle ?? '?') + '°）', level: 'ok' };
+    }
+    if (obj.status === '关门') return { text: '门已关闭', level: 'info' };
+  }
+  switch (obj.cmd) {
+    case 'INFO':
+      return { text: '设备上线（固件 ' + (obj.fw || '--') + '）', level: 'ok' };
+    case 'FP_MATCH':
+      if (obj.result === 'ok') return { text: '指纹识别成功 · 编号 ' + (obj.page ?? '?'), level: 'ok' };
+      return { text: '指纹识别失败：不在指纹库中', level: 'warn' };
+    case 'FP_ENROLL':
+      if (obj.result === 'ok') return { text: '指纹录入成功 · 编号 ' + (obj.page ?? '?'), level: 'ok' };
+      if (obj.result === 'library_full') return { text: '指纹库已满，无法继续录入', level: 'warn' };
+      if (obj.result === 'not_ready') return { text: '指纹模块未就绪', level: 'err' };
+      return { text: '指纹录入失败（' + obj.result + '）', level: 'warn' };
+    case 'FP_DEL':
+      if (obj.result === 'ok') return { text: '已删除指纹 · 编号 ' + (obj.page ?? '?'), level: 'info' };
+      return { text: '删除指纹失败', level: 'warn' };
+    case 'FP_CLEAR':
+      if (obj.result === 'ok') return { text: '指纹库已清空', level: 'warn' };
+      return { text: '清空指纹失败', level: 'warn' };
+    case 'OTA_SUCCESS':
+      return { text: '固件升级完成，设备正在重启', level: 'ok' };
+    case 'OTA_FAIL':
+      return { text: '固件升级失败（' + (obj.error || '未知原因') + '）', level: 'err' };
+    default:
+      return null;  /* FP_LIST / FP_COUNT 等查询类回执不刷屏 */
+  }
+}
+
+/* 设备回执是纯文本（AUTH_OK:req:...），单独翻译 */
+function describeText(text) {
+  const p = String(text).split(':');
+  switch (p[0]) {
+    case 'AUTH_OK': return { text: '设置密码验证通过', level: 'info' };
+    case 'CFG_OK': return { text: '开门参数已更新为 ' + p[2] + '° / ' + p[3] + ' 秒', level: 'info' };
+    case 'PWD_OK': return { text: '设置密码已修改', level: 'info' };
+    case 'WEBHOOK_OK': return { text: '飞书机器人已绑定', level: 'ok' };
+    case 'WEBHOOK_TEST_OK': return { text: '飞书测试消息已发送', level: 'ok' };
+    default: return null;  /* *_FAIL 由各操作自己的状态栏提示，避免重复 */
+  }
+}
+
+function renderFeed() {
+  const list = $('feedList');
+  const empty = $('feedEmpty');
+  if (!feedItems.length) {
+    if (empty) empty.hidden = false;
+    return;
+  }
+  if (empty) empty.hidden = true;
+  list.innerHTML = '';
+  feedItems.forEach((it) => {
+    const row = document.createElement('div');
+    row.className = 'feed-item';
+    const dot = document.createElement('span');
+    dot.className = 'feed-dot ' + (it.level || 'info');
+    const txt = document.createElement('span');
+    txt.className = 'feed-text';
+    txt.textContent = it.text;
+    const tm = document.createElement('span');
+    tm.className = 'feed-time';
+    tm.textContent = it.time;
+    row.appendChild(dot);
+    row.appendChild(txt);
+    row.appendChild(tm);
+    list.appendChild(row);
+  });
+}
+
+async function pollFeed() {
+  if (!uid()) return;
+  if (document.hidden) return;
+  /* 设置页打开时先不刷主页动态，返回后自然接上 */
+  if ($('configView') && !$('configView').hidden) return;
+
+  /* 只读设备上报主题，不读控制主题（避免把自己的指令当成动态） */
+  const msgs = await fetchTopic('servo003');
+  const bucket = Math.floor(Date.now() / 60000);  /* 无 seq 的文本回执按分钟去重，允许稍后重复 */
+  let changed = false;
+  for (const raw of msgs) {
+    let obj = null;
+    try { obj = JSON.parse(raw); } catch (e) { /* 纯文本回执 */ }
+    const info = obj ? describeEvent(obj) : describeText(raw);
+    if (!info) continue;
+    /* 设备重启后 seq 会从 1 重新开始，看到“上线”就清空去重表，避免新事件被误判为旧消息 */
+    if (obj && obj.cmd === 'INFO') feedSeen = {};
+    const key = (obj && obj.seq !== undefined) ? 's' + obj.seq : 'x' + raw + ':' + bucket;
+    if (feedSeen[key]) continue;
+    feedSeen[key] = 1;
+    feedItems.unshift({ text: info.text, level: info.level, time: feedClock(new Date()) });
+    changed = true;
+  }
+  if (Object.keys(feedSeen).length > 200) feedSeen = {};  /* 防止无限增长 */
+  if (feedItems.length > FEED_MAX) feedItems.length = FEED_MAX;
+  if (changed) renderFeed();
+}
+
+function startFeedPolling() {
+  if (feedTimer) return;
+  pollFeed();
+  feedTimer = setInterval(pollFeed, 2500);
 }
 
 /* 读一次控制主题里最新的 JSON（没有则返回 null），用于记录“旧消息”的 seq */
@@ -970,7 +1126,7 @@ async function pullDiag(page) {
     return;
   }
   if (!lastDeviceInfo || lastDeviceInfo.diag !== 1) {
-    setMessage($('diagStatus'), '当前固件不支持远程诊断，请先升级到 V3.8.3', true);
+    setMessage($('diagStatus'), '当前固件不支持远程诊断，请先把固件升级到最新版', true);
     return;
   }
   const req = requestId();
@@ -1004,7 +1160,7 @@ async function pullDiag(page) {
         return;
       }
     }
-    setMessage($('diagStatus'), '未收到日志回复，请确认固件为 V3.8.3 且设备在线', true);
+    setMessage($('diagStatus'), '未收到日志回复，请确认设备在线且固件为最新版', true);
   } catch (e) {
     setMessage($('diagStatus'), '发送失败，请检查网络', true);
   } finally {
@@ -1017,13 +1173,13 @@ function refreshDiagInfo() {
   $('diagReset').textContent = info.reset || '--';
   $('diagUptime').textContent = info.up !== undefined ? formatUptime(info.up * 1000) : '--';
   const supported = info.diag === 1;
-  $('diagSupport').textContent = supported ? '支持' : '当前固件不支持，请升级 V3.8.3';
+  $('diagSupport').textContent = supported ? '支持' : '当前固件不支持，请升级到最新版';
   $('diagRefreshBtn').disabled = !supported;
   $('webhookSaveBtn').disabled = !supported;
   $('webhookTestBtn').disabled = !supported;
   if (!supported) {
     $('diagList').innerHTML = '';
-    setMessage($('diagStatus'), '当前固件不支持远程诊断，请先升级到 V3.8.3', true);
+    setMessage($('diagStatus'), '当前固件不支持远程诊断，请先把固件升级到最新版', true);
   }
 }
 
@@ -1060,7 +1216,7 @@ async function saveWebhook() {
         }
       }
     }
-    setMessage($('webhookStatus'), '未收到设备回复，请确认设备在线且固件为 V3.8.3', true);
+    setMessage($('webhookStatus'), '未收到设备回复，请确认设备在线且固件为最新版', true);
   } catch (e) {
     setMessage($('webhookStatus'), '发送失败，请检查网络', true);
   } finally {
@@ -1288,6 +1444,7 @@ if (/Android/i.test(navigator.userAgent)) {
 
 refreshLabel();
 $('appVersionLabel').textContent = 'App v' + APP_VERSION;
+startFeedPolling();
 if (!uid()) connectionDialog.showModal();
 
 const isNativeApp = window.Capacitor?.isNativePlatform?.() === true;

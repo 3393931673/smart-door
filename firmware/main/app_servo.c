@@ -66,7 +66,7 @@ typedef enum {
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.8"
+#define APP_FW_VERSION         "V3.8.9"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -116,6 +116,13 @@ static const char *status_topic(void)
     return "servo003";
 }
 
+/* 活动事件用的自增序号：App 端用它去重，同一条不会被反复显示。 */
+static uint32_t next_event_seq(void)
+{
+    static uint32_t s_seq = 0;
+    return ++s_seq;
+}
+
 static void publish_servo_status(int angle, const char *source)
 {
     /* 离线时不发，避免 MQTT 接口报错刷屏 */
@@ -125,11 +132,12 @@ static void publish_servo_status(int angle, const char *source)
 
     /* 简单的状态文案：>=45 度视为开门 */
     const char *status_str = (angle >= 45) ? "开门" : "关门";
-    char payload[160];
-    /* 拼装 JSON：角度、状态、触发来源 */
+    char payload[192];
+    /* 拼装 JSON：角度、状态、触发来源；seq/t 供 App 活动流去重和排序 */
     snprintf(payload, sizeof(payload),
-             "{\"angle\":%d,\"status\":\"%s\",\"source\":\"%s\"}",
-             angle, status_str, source ? source : "unknown");
+             "{\"angle\":%d,\"status\":\"%s\",\"source\":\"%s\",\"seq\":%lu,\"t\":%lu}",
+             angle, status_str, source ? source : "unknown",
+             (unsigned long)next_event_seq(), (unsigned long)diag_uptime_s());
 
     esp_err_t ret = bemfa_mqtt_publish(status_topic(), payload);
     if (ret == ESP_OK) {
@@ -990,6 +998,8 @@ static void fp_scan_task(void *arg)
 {
     uint16_t page_id = 0;
     uint16_t score = 0;
+    /* 指纹失败上报节流：同一根手指反复按只报一次，避免刷屏 */
+    TickType_t last_fail_report = 0;
 
     while (1) {
         /* 指纹未就绪时休眠轮询，避免空转占 CPU */
@@ -1025,11 +1035,23 @@ static void fp_scan_task(void *arg)
                 /* 冷却 = 保持时间 + 3 秒，保证关门后手拿开了才会再次触发 */
                 s_fp_cooldown = xTaskGetTickCount() +
                                 pdMS_TO_TICKS(s_config.hold_ms + 3000);
+                /* 上报活动事件：指纹识别成功（App 活动流显示） */
+                char ev[96];
+                snprintf(ev, sizeof(ev),
+                         "{\"cmd\":\"FP_MATCH\",\"result\":\"ok\",\"page\":%u,\"score\":%u}",
+                         (unsigned)page_id, (unsigned)score);
+                publish_fp_report(ev);
             }
             /* 避免手指一直按着时反复触发 */
             vTaskDelay(pdMS_TO_TICKS(1000));
         } else if (ret == ESP_ERR_NOT_FOUND) {
             ESP_LOGI(TAG, "[指纹] 识别失败：指纹不在库中");
+            /* 节流：距上次失败上报不足 3 秒就跳过，防止手指一直按着刷屏 */
+            TickType_t now = xTaskGetTickCount();
+            if (now - last_fail_report >= pdMS_TO_TICKS(3000)) {
+                last_fail_report = now;
+                publish_fp_report("{\"cmd\":\"FP_MATCH\",\"result\":\"fail\"}");
+            }
             vTaskDelay(pdMS_TO_TICKS(300));
         } else if (ret == ESP_ERR_TIMEOUT) {
             /* 没有手指，稍作停顿再继续轮询 */
@@ -1204,6 +1226,24 @@ static void on_bemfa_message(const char *topic, const char *data, int data_len)
 /* 初始化                                                              */
 /* ------------------------------------------------------------------ */
 
+/* 上线/重连监控：WiFi 一连上就报一次设备信息（App 活动流显示“设备在线”）。
+   用边沿检测，只有离线→在线的瞬间才发，不会刷屏。 */
+static void online_monitor_task(void *arg)
+{
+    bool was_online = false;
+    while (1) {
+        bool online = wifi_service_is_connected();
+        if (online && !was_online) {
+            /* 等 MQTT 也起来再报，避免刚连上就发失败；
+               投递到动作任务串行执行，避免和指纹扫描抢 UART */
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            enqueue_cmd(CMD_DEV_INFO, "boot", NULL);
+        }
+        was_online = online;
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
 esp_err_t app_servo_start(void)
 {
     ESP_LOGI(TAG, "[系统] 固件版本 %s（构建 %s %s）（指纹命名录入/列表/任意删除 + 设备信息上报 + 上报主题 servo003 + HTTPS 远程升级）",
@@ -1260,6 +1300,8 @@ esp_err_t app_servo_start(void)
     /* 动作任务优先级 5，扫描任务 4；动作任务栈 8KB（诊断日志页 JSON 较大） */
     xTaskCreate(servo_action_task, "servo_action", 10240, NULL, 5, NULL);
     xTaskCreate(fp_scan_task, "fp_scan", 4096, NULL, 4, NULL);
+    /* 上线/重连监控：优先级最低，连上就报一次“设备在线” */
+    xTaskCreate(online_monitor_task, "online_mon", 3072, NULL, 1, NULL);
 
     /* --- 4. 服务层：Wi-Fi（阻塞等连接成功） --- */
     ESP_ERROR_CHECK(wifi_service_init(APP_WIFI_SSID, APP_WIFI_PASSWORD));
