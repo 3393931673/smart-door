@@ -1,6 +1,6 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：fix(app): 设备动态文案去掉 ?? 语法，兼容老 WebView",
+  "notes": "自动编译发布：feat(app): 设置页新增手动「检查 App 更新」，进设置自动复查，修复更新弹窗被其它对话框挡住时静默失败（v1.2.3）",
   "release_date": "2026-12-10"
 }
