@@ -54,8 +54,6 @@ typedef enum {
     CMD_WEBHOOK_TEST = 14,/* 飞书测试消息 */
 } servo_cmd_type_t;
 
-/* 单枚指纹录入时的采集次数：多采几次，指纹模板更全面，识别更稳 */
-#define FP_ENROLL_SAMPLES      4
 /* 指纹列表最多上报的页数（探测范围，避免报文过长） */
 #define FP_LIST_MAX_PAGES      50
 /* 指纹名称最大长度（字节，UTF-8 中文一个字 3 字节） */
@@ -66,7 +64,7 @@ typedef enum {
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.10"
+#define APP_FW_VERSION         "V3.8.11"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -1176,6 +1174,7 @@ static void on_bemfa_message(const char *topic, const char *data, int data_len)
     } else if (data_len >= (int)strlen(FP_CMD_ENROLL) &&
                memcmp(data, FP_CMD_ENROLL, strlen(FP_CMD_ENROLL)) == 0) {
         /* 支持两种格式：FP_ENROLL（不命名）或 FP_ENROLL:名称 */
+        char payload[96];
         const char *name = "";
         int prefix_len = (int)strlen(FP_CMD_ENROLL);
         if (data_len > prefix_len) {
@@ -1188,7 +1187,14 @@ static void on_bemfa_message(const char *topic, const char *data, int data_len)
                 ESP_LOGW(TAG, "指纹名称长度非法：%d 字节", name_len);
                 return;
             }
-            name = data + prefix_len + 1;
+            /*
+             * 必须自己补 '\0'：MQTT 回调给的 data 只保证 data_len 字节有效，
+             * 不保证结尾有终止符。之前直接把 data+prefix_len+1 传给 strncpy，
+             * 会一直读到缓冲区外，指纹名字可能变成乱码。
+             */
+            memcpy(payload, data + prefix_len + 1, (size_t)name_len);
+            payload[name_len] = '\0';
+            name = payload;
         }
         enqueue_cmd(CMD_FP_ENROLL, "mqtt", name);
         return;
@@ -1327,10 +1333,13 @@ esp_err_t app_servo_start(void)
         return ESP_ERR_NO_MEM;
     }
     /* 动作任务优先级 5，扫描任务 4；动作任务栈 8KB（诊断日志页 JSON 较大） */
-    xTaskCreate(servo_action_task, "servo_action", 10240, NULL, 5, NULL);
-    xTaskCreate(fp_scan_task, "fp_scan", 4096, NULL, 4, NULL);
-    /* 上线/重连监控：优先级最低，连上就报一次“设备在线” */
-    xTaskCreate(online_monitor_task, "online_mon", 3072, NULL, 1, NULL);
+    if (!xTaskCreate(servo_action_task, "servo_action", 10240, NULL, 5, NULL) ||
+        !xTaskCreate(fp_scan_task, "fp_scan", 4096, NULL, 4, NULL) ||
+        !xTaskCreate(online_monitor_task, "online_mon", 3072, NULL, 1, NULL)) {
+        /* 任务没建起来，后面 Wi-Fi/MQTT 反而是“活着但不工作”，不如直接报错重启 */
+        ESP_LOGE(TAG, "创建任务失败（内存不足），设备无法工作");
+        return ESP_ERR_NO_MEM;
+    }
 
     /* --- 4. 服务层：Wi-Fi（阻塞等连接成功） --- */
     ESP_ERROR_CHECK(wifi_service_init(APP_WIFI_SSID, APP_WIFI_PASSWORD));

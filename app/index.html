@@ -352,7 +352,7 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.5';
+const APP_VERSION = '1.2.6';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -396,7 +396,9 @@ function httpUrl(url) {
 }
 async function httpGetText(url) {
   const target = httpUrl(url);
-  if (window.Capacitor?.Plugins?.CapacitorHttp) {
+  /* 老 WebView 不支持 ?. 可选链，写了会让整段脚本解析失败（App 直接白屏），
+     这里一律用 && 展开。 */
+  if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp) {
     const res = await Capacitor.Plugins.CapacitorHttp.get({
       url: target,
       headers: { 'Cache-Control': 'no-cache' }
@@ -410,7 +412,7 @@ async function httpGetText(url) {
 }
 async function httpHead(url) {
   const target = httpUrl(url);
-  if (window.Capacitor?.Plugins?.CapacitorHttp) {
+  if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp) {
     const res = await Capacitor.Plugins.CapacitorHttp.request({ url: target, method: 'HEAD' });
     return res.status;
   }
@@ -707,7 +709,12 @@ function renderFeed() {
     return;
   }
   if (empty) empty.hidden = true;
-  list.innerHTML = '';
+  /* 只删动态项，不要把“暂无动态”那个提示节点一起 innerHTML='' 掉，
+     否则之后再需要空状态提示时就找不到它了 */
+  const olds = list.querySelectorAll('.feed-item');
+  for (let i = 0; i < olds.length; i++) {
+    if (olds[i].parentNode) olds[i].parentNode.removeChild(olds[i]);
+  }
   feedItems.forEach((it) => {
     const row = document.createElement('div');
     row.className = 'feed-item';
@@ -884,7 +891,7 @@ async function addFingerprint(name) {
   const st = $('fpEnrollStatus');
   $('fpNameOkBtn').disabled = true;
   $('fpEnrollPanel').hidden = false;
-  setMessage(st, '已开始录入，请照串口提示放手指（放→拿，约 5 次）…', false);
+  setMessage(st, '已开始录入，请照串口提示放手指（放→拿，共 10 次）…', false);
   await withDevice(async () => {
   try {
     const baseline = await readStatusOnce();
@@ -1546,7 +1553,9 @@ $('appVersionLabel').textContent = 'App v' + APP_VERSION;
 startFeedPolling();
 if (!uid()) connectionDialog.showModal();
 
-const isNativeApp = window.Capacitor?.isNativePlatform?.() === true;
+const isNativeApp = !!(window.Capacitor &&
+  typeof window.Capacitor.isNativePlatform === 'function' &&
+  window.Capacitor.isNativePlatform() === true);
 if (!isNativeApp) {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

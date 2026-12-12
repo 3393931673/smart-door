@@ -25,7 +25,7 @@
 #include <string.h>
 
 #ifndef APP_DIAG_FW_VERSION
-#define APP_DIAG_FW_VERSION "V3.8.10"
+#define APP_DIAG_FW_VERSION "V3.8.11"
 #endif
 #ifndef APP_BEMFA_TOPIC_LOG
 #define APP_BEMFA_TOPIC_LOG "servo004"
@@ -133,13 +133,29 @@ static void publish_record(const diag_rec_t *rec)
         return;
     }
 
-    char payload[1200];
-    esp_err_t ret = diag_dump_page(0, "push", payload, sizeof(payload));
-    if (ret != ESP_OK) {
-        ESP_LOGD(TAG, "build log page failed: %s", esp_err_to_name(ret));
+    /*
+     * 只推这一条日志，不要再把整页重发一遍。
+     * 原来这里调 diag_dump_page(0, "push", ...) 把第 0 页整体推出去：
+     * 每产生一条日志就多发约 1KB，servo004 很快被重复内容刷满，
+     * 既费流量，也让 App 拉取时混进大量用不上的副本。
+     */
+    char msg[160];
+    json_escape(msg, sizeof(msg), rec->msg);
+    char file[24];
+    json_escape(file, sizeof(file), rec->file);
+
+    char payload[400];
+    int n = snprintf(payload, sizeof(payload),
+                     "{\"cmd\":\"LOG\",\"v\":1,\"push\":1,\"lv\":\"%c\",\"mod\":\"%s\","
+                     "\"msg\":\"%s\",\"file\":\"%s\",\"line\":%u,\"code\":%ld,\"up\":%lu}",
+                     rec->level == DIAG_LV_E ? 'E' : (rec->level == DIAG_LV_W ? 'W' : 'I'),
+                     module_name(rec->module), msg, file,
+                     (unsigned)rec->line, (long)rec->code,
+                     (unsigned long)(rec->uptime_ms / 1000));
+    if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return;
     }
-    ret = bemfa_mqtt_publish(APP_BEMFA_TOPIC_LOG, payload);
+    esp_err_t ret = bemfa_mqtt_publish(APP_BEMFA_TOPIC_LOG, payload);
     if (ret != ESP_OK) {
         ESP_LOGD(TAG, "publish log failed: %s", esp_err_to_name(ret));
     }
