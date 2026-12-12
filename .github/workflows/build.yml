@@ -132,12 +132,31 @@ jobs:
       # 每次发版把 release tag 移到最新 commit，再 purge @release。
       - name: 发布 release 标签并刷新 CDN
         run: |
+          # 固件和 App 两个工作流会同时提交产物、同时移动 release 标签。
+          # 谁先跑完谁先打标签，标签就会停在“另一个还没推完”的中间提交上，
+          # jsDelivr 于是长期返回旧版本的 version.json / app_version.json
+          # （之前 App 明明发了 1.2.6，CDN 上一直是 1.2.4，就是这个原因）。
+          # 这里先等 origin/main 连续两次不变，确认对方也推完了再打标签。
+          prev=""
+          stable=0
+          for i in $(seq 1 20); do
+            git fetch origin main --force --quiet
+            cur=$(git rev-parse origin/main)
+            if [ "$cur" = "$prev" ]; then
+              stable=$((stable + 1))
+            else
+              stable=0
+              prev="$cur"
+            fi
+            if [ "$stable" -ge 2 ]; then break; fi
+            sleep 15
+          done
+          TARGET=$(git rev-parse origin/main)
+          echo "release tag -> $TARGET"
           # jsDelivr 会长期缓存“标签→提交”的解析结果，单纯移动标签不会生效。
           # 必须删除后重建同名标签，再 purge 标签根路径和文件。
           ok=0
           for i in 1 2 3 4 5; do
-            git fetch origin main --force
-            TARGET=$(git rev-parse origin/main)
             git push origin ":refs/tags/release" || true
             git tag -f release "$TARGET"
             if git push origin release; then ok=1; break; fi
