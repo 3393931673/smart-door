@@ -1,6 +1,6 @@
 {
-  "version": "3.8.9",
+  "version": "3.8.10",
   "file": "firmware.bin",
-  "notes": "自动编译发布：feat(activity): App 主页新增「设备动态」实时列表；固件补报指纹成功/失败与上线信息，OTA 结果改发 servo003（V3.8.9 / App 1.2.2）",
-  "release_date": "2026-12-10"
+  "notes": "自动编译发布：fix: 事件seq统一/指纹串口竞争/指纹列表缓冲越界/PWA不再缓存旧页面/更新弹窗可重试；CI校验版本与资源一致；README同步新流程",
+  "release_date": "2026-12-12"
 }
