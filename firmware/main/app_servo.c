@@ -66,7 +66,7 @@ typedef enum {
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.9"
+#define APP_FW_VERSION         "V3.8.10"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -125,8 +125,8 @@ static uint32_t next_event_seq(void)
 
 static void publish_servo_status(int angle, const char *source)
 {
-    /* 离线时不发，避免 MQTT 接口报错刷屏 */
-    if (!wifi_service_is_connected()) {
+    /* 离线或 MQTT 未连上时不发，避免消息静默丢失 */
+    if (!wifi_service_is_connected() || !bemfa_mqtt_is_connected()) {
         return;
     }
 
@@ -151,16 +151,19 @@ static void publish_servo_status(int angle, const char *source)
 static void publish_fp_report(const char *json)
 {
     /* 指纹相关结果统一发到状态主题 */
-    if (!wifi_service_is_connected()) {
-        ESP_LOGW(TAG, "WiFi offline, fingerprint report not sent: %s", json);
+    if (!wifi_service_is_connected() || !bemfa_mqtt_is_connected()) {
+        ESP_LOGW(TAG, "MQTT offline, fingerprint report not sent: %s", json);
         return;
     }
 
     /*
      * 在 JSON 末尾追加递增的 seq，App 用它区分“本次回复”和“上次残留消息”，
      * 避免读到旧结果造成误判。
+     *
+     * 注意：必须和状态上报共用同一个计数器（next_event_seq）。
+     * 之前这里用的是独立计数器，两条事件流各自从 1 开始，
+     * App 按 seq 去重时会把“开门”事件当成“设备信息”的重复而丢掉。
      */
-    static uint32_t s_fp_seq = 0;
     char buf[1100];
     size_t len = strlen(json);
     if (len == 0 || len >= sizeof(buf) - 32 || json[len - 1] != '}') {
@@ -170,7 +173,7 @@ static void publish_fp_report(const char *json)
         return;
     }
     snprintf(buf, sizeof(buf), "%.*s,\"seq\":%lu}",
-             (int)(len - 1), json, (unsigned long)(++s_fp_seq));
+             (int)(len - 1), json, (unsigned long)next_event_seq());
     esp_err_t r2 = bemfa_mqtt_publish(status_topic(), buf);
     ESP_LOGI(TAG, "[指纹] 上报 -> %s (%s): %s", status_topic(),
              r2 == ESP_OK ? "ok" : esp_err_to_name(r2), buf);
@@ -499,14 +502,20 @@ static void do_fp_enroll(const char *name)
         return;
     }
 
+    /* 查数量、找空位同样要占用 UART：先暂停后台扫描，
+       否则会和扫描任务同时读写指纹模块，读到的数量/页号可能不可靠 */
+    fp_pause_scan();
+
     uint16_t count = 0;
     /* 先查当前数量，超过上限直接拒绝 */
     esp_err_t ret = fingerprint_driver_get_template_count(&count);
     if (ret != ESP_OK) {
+        s_fp_scan_enabled = true;
         publish_fp_report("{\"cmd\":\"FP_ENROLL\",\"result\":\"count_fail\"}");
         return;
     }
     if (count >= APP_FP_MAX_TEMPLATES) {
+        s_fp_scan_enabled = true;
         snprintf(report, sizeof(report),
                  "{\"cmd\":\"FP_ENROLL\",\"result\":\"library_full\",\"count\":%u}",
                  (unsigned)count);
@@ -523,6 +532,7 @@ static void do_fp_enroll(const char *name)
     if (ret != ESP_OK) {
         if (ret == ESP_ERR_NO_MEM || ret == ESP_ERR_INVALID_ARG) {
             /* 确实没有空位 / 页号越界：库满 */
+            s_fp_scan_enabled = true;
             snprintf(report, sizeof(report),
                      "{\"cmd\":\"FP_ENROLL\",\"result\":\"library_full\",\"count\":%u}",
                      (unsigned)count);
@@ -540,8 +550,7 @@ static void do_fp_enroll(const char *name)
              (unsigned)page, (name && name[0]) ? name : "(未命名)",
              (unsigned)count);
 
-    /* 录入期间暂停后台扫描，避免抢 UART 和图像缓冲区 */
-    fp_pause_scan();
+    /* 扫码已在函数开头暂停，录入期间保持暂停，避免抢 UART 和图像缓冲区 */
     /* 模块参数表里的注册次数只是模组建议值，这里强制用 10 次，
        避免模组返回 5 时改动不生效 */
     ESP_LOGI(TAG, "[指纹] 本次录入采集 %d 次（模组参数表建议 %u 次）",
@@ -550,12 +559,13 @@ static void do_fp_enroll(const char *name)
                                     APP_FP_ENROLL_TIMEOUT_MS);
     /* 先显示结果灯（成功绿/失败黄，1 秒后灭），再恢复扫描 */
     fingerprint_driver_led_feedback(ret == ESP_OK);
-    /* 录入结束，恢复后台扫描 */
-    s_fp_scan_enabled = true;
 
-    /* 录入后重新读取数量，一并回报给 App */
+    /* 录入后重新读取数量，一并回报给 App；此时扫描仍暂停，避免抢串口 */
     uint16_t after = count;
     fingerprint_driver_get_template_count(&after);
+
+    /* 录入结束，恢复后台扫描 */
+    s_fp_scan_enabled = true;
 
     /* 成功后保存名称，App 下次可直接显示名字 */
     char saved_name[64] = { 0 };
@@ -604,7 +614,9 @@ static void do_fp_list(void)
     esp_err_t probe_err = ESP_OK;
 
     for (uint16_t p = 0; p < FP_LIST_MAX_PAGES; p++) {
-        if (n < 0 || n > cap - 110) {
+        /* 预留一条最长记录（约 120 字节）+ 结尾块（约 16 字节），
+           否则 snprintf 返回值可能超过 cap，导致 (cap - n) 下溢成超大 size_t */
+        if (n < 0 || n > cap - 140) {
             break;   /* 报文快满了，后面的不再上报 */
         }
         bool occupied = false;
@@ -623,9 +635,16 @@ static void do_fp_list(void)
         }
         char esc[96];
         json_escape(name, esc, sizeof(esc));
-        n += snprintf(report + n, (size_t)(cap - n),
-                      "%s{\"page\":%u,\"name\":\"%s\"}",
-                      items ? "," : "", (unsigned)p, esc);
+        int before = n;
+        int add = snprintf(report + n, (size_t)(cap - n),
+                           "%s{\"page\":%u,\"name\":\"%s\"}",
+                           items ? "," : "", (unsigned)p, esc);
+        if (add < 0 || add > cap - n - 16) {
+            /* 放不下就回滚，保证结尾还能正常写入，JSON 不会被截断 */
+            n = before;
+            break;
+        }
+        n += add;
         items++;
     }
 
@@ -707,7 +726,10 @@ static void do_fp_count(void)
         return;
     }
 
+    /* 读数量也会占用 UART，先暂停后台扫描，避免读回乱码 */
+    fp_pause_scan();
     esp_err_t ret = fingerprint_driver_get_template_count(&count);
+    s_fp_scan_enabled = true;
     /* 无论成功失败都返回一条 JSON，App 端好判断 */
     snprintf(report, sizeof(report),
              "{\"cmd\":\"FP_COUNT\",\"result\":\"%s\",\"count\":%u}",
@@ -723,9 +745,12 @@ static void do_report_info(void)
 
     uint16_t count = 0;
     if (s_fp_ready) {
+        /* 读数量会占用 UART，先暂停后台扫描再读 */
+        fp_pause_scan();
         if (fingerprint_driver_get_template_count(&count) != ESP_OK) {
             count = 0;
         }
+        s_fp_scan_enabled = true;
     }
 
     char hw[24];
@@ -1234,10 +1259,14 @@ static void online_monitor_task(void *arg)
     while (1) {
         bool online = wifi_service_is_connected();
         if (online && !was_online) {
-            /* 等 MQTT 也起来再报，避免刚连上就发失败；
-               投递到动作任务串行执行，避免和指纹扫描抢 UART */
-            vTaskDelay(pdMS_TO_TICKS(1500));
-            enqueue_cmd(CMD_DEV_INFO, "boot", NULL);
+            /* WiFi 起来后还要等 MQTT 真正连上，否则刚上线时发的消息会丢；
+               最多等 10 秒，连不上就等下一轮 */
+            for (int i = 0; i < 20 && !bemfa_mqtt_is_connected(); i++) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+            if (bemfa_mqtt_is_connected()) {
+                enqueue_cmd(CMD_DEV_INFO, "boot", NULL);
+            }
         }
         was_online = online;
         vTaskDelay(pdMS_TO_TICKS(5000));

@@ -352,7 +352,7 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.3';
+const APP_VERSION = '1.2.4';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -437,7 +437,20 @@ function appUpdateDownloadUrl() {
   return OTA_BASE_URL + '/' + file;
 }
 
-async function checkAppUpdate(manual) {
+let appUpdatePopupTimer = null;
+
+function tryShowAppUpdateDialog() {
+  const dlg = $('appUpdateDialog');
+  if (!dlg) return true;
+  if (dlg.open) return true;
+  /* 有别的 dialog 开着时 showModal 会抛错，不要吞掉，交给调用方重试 */
+  const anyOpen = Array.from(document.querySelectorAll('dialog'))
+    .some(d => d.open && d.id !== 'appUpdateDialog');
+  if (anyOpen) return false;
+  try { dlg.showModal(); return true; } catch (e) { return false; }
+}
+
+async function checkAppUpdate(manual, silent) {
   const st = $('appVerStatus');
   try {
     if (manual && st) setMessage(st, '正在检查…', false);
@@ -451,12 +464,19 @@ async function checkAppUpdate(manual) {
     $('appUpdateCurrent').textContent = 'v' + APP_VERSION;
     $('appUpdateLatest').textContent = 'v' + String(info.version).replace(/^v/i, '');
     $('appUpdateText').textContent = info.notes || '检测到新版本，是否更新？';
+    /* 上一次下载失败可能把按钮置灰了，这里恢复，保证还能再点 */
+    $('appUpdateNowBtn').disabled = false;
     if ($('appVerNewRow')) { $('appVerNew').textContent = 'v' + String(info.version).replace(/^v/i, ''); $('appVerNewRow').hidden = false; }
-    /* 防止其它对话框（如连接设置）开着时 showModal 抛错导致本次检查静默失败 */
-    const anyOpen = Array.from(document.querySelectorAll('dialog')).some(d => d.open && d.id !== 'appUpdateDialog');
-    if (!$('appUpdateDialog').open) {
-      if (anyOpen) setTimeout(() => { try { $('appUpdateDialog').showModal(); } catch (e) {} }, 2500);
-      else $('appUpdateDialog').showModal();
+    /* silent：只刷新版本号，不弹窗打断设置页操作 */
+    if (silent) return;
+    if (!tryShowAppUpdateDialog()) {
+      /* 连接设置等对话框开着时，每 2.5 秒重试，最多 5 次 */
+      clearInterval(appUpdatePopupTimer);
+      let tries = 0;
+      appUpdatePopupTimer = setInterval(() => {
+        tries++;
+        if (tryShowAppUpdateDialog() || tries >= 5) clearInterval(appUpdatePopupTimer);
+      }, 2500);
     }
   } catch (e) {
     if (st) setMessage(st, '检查失败，请检查手机网络后重试', true);
@@ -598,6 +618,7 @@ async function pollDoorStatus() {
 const FEED_MAX = 40;
 let feedItems = [];
 let feedSeen = {};
+let feedMaxSeq = 0;
 let feedTimer = null;
 
 function feedClock(d) {
@@ -700,7 +721,15 @@ async function pollFeed() {
     const info = obj ? describeEvent(obj) : describeText(raw);
     if (!info) continue;
     /* 设备重启后 seq 会从 1 重新开始，看到“上线”就清空去重表，避免新事件被误判为旧消息 */
-    if (obj && obj.cmd === 'INFO') feedSeen = {};
+    if (obj && obj.cmd === 'INFO') {
+      feedSeen = {};
+      feedMaxSeq = 0;
+    }
+    if (obj && obj.seq !== undefined) {
+      /* 序号比之前小 => 设备重启过，而“上线”事件可能没收到，这里也要清一次 */
+      if (obj.seq < feedMaxSeq) feedSeen = {};
+      if (obj.seq > feedMaxSeq) feedMaxSeq = obj.seq;
+    }
     const key = (obj && obj.seq !== undefined) ? 's' + obj.seq : 'x' + raw + ':' + bucket;
     if (feedSeen[key]) continue;
     feedSeen[key] = 1;
@@ -742,7 +771,7 @@ async function waitFingerprintReport(cmd, timeoutMs, baselineSeq) {
       if (!obj || obj.cmd !== cmd) continue;
       /* 跳过发送前的旧消息，只认新回复（固件带 seq 时才启用过滤） */
       if (baselineSeq !== null && baselineSeq !== undefined &&
-          obj.seq !== undefined && obj.seq === baselineSeq) continue;
+          obj.seq !== undefined && obj.seq <= baselineSeq) continue;
       return obj;
     }
   }
@@ -874,7 +903,7 @@ function showConfigView() {
   setFpMsg('', false);
   refreshFpList(true);
   loadOtaFileCard();
-  checkAppUpdate(false);  /* 进设置时顺手检查一次 App 更新 */
+  checkAppUpdate(false, true);  /* 进设置时只刷新版本号，不弹窗打断操作 */
   refreshDeviceInfo().then(() => checkOta(true)).then(() => {
     refreshDiagInfo();
     pullDiag(0);

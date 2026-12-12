@@ -187,3 +187,8 @@ esp_err_t bemfa_mqtt_publish(const char *topic, const char *data)
     return esp_mqtt_client_publish(s_client, topic, data, 0, 1, 0) < 0
                ? ESP_FAIL : ESP_OK;
 }
+
+bool bemfa_mqtt_is_connected(void)
+{
+    return s_connected;
+}

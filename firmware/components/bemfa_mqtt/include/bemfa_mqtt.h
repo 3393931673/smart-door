@@ -18,6 +18,7 @@
  *  - 消息通过回调交给上层，回调只做转发
  */
 #include "esp_err.h"
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,6 +38,9 @@ esp_err_t bemfa_mqtt_subscribe(const char *topic);
 
 /** 向指定主题发布数据 */
 esp_err_t bemfa_mqtt_publish(const char *topic, const char *data);
+
+/** 当前是否已与巴法云建立 MQTT 连接（用于避免消息发在连接建立前而丢失） */
+bool bemfa_mqtt_is_connected(void);
 
 #ifdef __cplusplus
 }
