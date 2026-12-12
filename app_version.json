@@ -1,6 +1,6 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：feat(app): 设置页新增手动「检查 App 更新」，进设置自动复查，修复更新弹窗被其它对话框挡住时静默失败（v1.2.3）",
-  "release_date": "2026-12-10"
+  "notes": "自动编译发布：fix: 事件seq统一/指纹串口竞争/指纹列表缓冲越界/PWA不再缓存旧页面/更新弹窗可重试；CI校验版本与资源一致；README同步新流程",
+  "release_date": "2026-12-12"
 }
