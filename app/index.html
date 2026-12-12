@@ -352,7 +352,7 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.4';
+const APP_VERSION = '1.2.5';
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -535,55 +535,76 @@ async function requestDevice(command, id, onWait) {
 }
 
 /*
- * 从上报主题读取最新消息。
- * 已实测：巴法云 getmsg 在现有消息少于 num 时会返回 data:null，
- * 所以固定 num=1；否则设备唯一的一条 AUTH_OK 也会被误判为“0条”。
- * 调试信息记录在 lastFetchInfo 里，收不到回复时直接显示给用户看。
+ * 从上报主题读取消息。
+ *
+ * 两个必须处理的巴法云特性：
+ * 1) getmsg 请求的 num 大于该主题现有消息数时，data 直接返回 null（不是空数组）；
+ * 2) num 就是“要几条”，超出部分拿不到。
+ *
+ * 以前固定 num=1，只能看到“最新 1 条”。设备一旦连着上报两条（比如 FP_LIST 回复
+ * 后面紧跟一条指纹扫描事件），前一条就被挤掉，App 永远等不到自己的回复 ——
+ * 表现就是“未收到回复”，其实设备早就回了。
+ *
+ * 现在按 20→10→6→3→2→1 依次尝试：消息多时一次拿一批，消息少时自动退到能成立的条数。
+ * 返回结果按 unix 升序排好，最后一个就是最新一条。
  */
 let lastFetchInfo = '';
 
-async function fetchMessages() {
-  const out = [];
-  /* 固件把“设备→App”的上报（状态/密码回执/指纹结果）统一发到 servo003；
-     控制主题(servo002) 只用于 App→设备 下发，设备订阅它，所以不读它避免自收自发。 */
-  const topics = ['servo003'];
-  if (topic() !== 'servo003') topics.push(topic());
-  const notes = [];
-  for (const t of topics) {
+async function fetchTopicMessages(t, want) {
+  const tries = [want, 10, 6, 3, 2, 1].filter((n, i, a) => n >= 1 && a.indexOf(n) === i);
+  let lastErr = '';
+  for (const n of tries) {
     try {
       const url = 'https://apis.bemfa.com/va/getmsg?uid=' + encodeURIComponent(uid()) +
-                  '&topic=' + encodeURIComponent(t) + '&type=1&num=1&_=' + Date.now();
+                  '&topic=' + encodeURIComponent(t) + '&type=1&num=' + n + '&_=' + Date.now();
       const res = await fetch(url, { cache: 'no-store' });
       const j = await res.json();
-      if (j.code === 0) {
-        const arr = Array.isArray(j.data) ? j.data : [];
-        arr.forEach((d) => { if (d && d.msg) out.push(d.msg); });
-        notes.push(t + '=' + arr.length + '条');
-      } else {
-        notes.push(t + '(code=' + j.code + ')');
+      if (!j || j.code !== 0) { lastErr = 'code=' + (j ? j.code : '?'); continue; }
+      if (!Array.isArray(j.data)) continue;   /* data:null -> 换更小的 num 再试 */
+      const list = j.data.filter((d) => d && d.msg);
+      if (list.length) {
+        list.sort((a, b) => (Number(a.unix) || 0) - (Number(b.unix) || 0));
+        return list;
       }
+      /* 空数组：可能确实没消息，也可能是“要的条数比现有消息多”，继续试更小的 num */
+      if (n === 1) return [];
     } catch (e) {
-      notes.push(t + '(网络错误)');
+      lastErr = '网络错误';
     }
   }
-  lastFetchInfo = '上报主题读取：' + notes.join('，') +
-                  (out.length ? '；最新：' + String(out[out.length - 1]).slice(0, 100) : '；暂无消息');
+  if (lastErr) lastFetchInfo = t + ' 读取失败（' + lastErr + '）';
+  return [];
+}
+
+async function fetchMessages() {
+  /* 固件把“设备→App”的上报（状态/密码回执/指纹结果）统一发到 servo003；
+     控制主题(servo002) 只用于 App→设备 下发，不读它，避免把自己的指令当成设备回复。 */
+  const list = await fetchTopicMessages('servo003', 20);
+  const out = list.map((d) => d.msg);
+  lastFetchInfo = '设备上报 servo003：' + out.length + ' 条' +
+                  (out.length ? '；最新：' + String(out[out.length - 1]).slice(0, 80) : '（暂无消息）');
   return out;
 }
 
-/* 读取指定主题的最新一条消息（诊断日志专用） */
+/* 读取指定主题的消息（诊断日志 servo004 等） */
 async function fetchTopic(topicName) {
-  const out = [];
-  try {
-    const url = 'https://apis.bemfa.com/va/getmsg?uid=' + encodeURIComponent(uid()) +
-                '&topic=' + encodeURIComponent(topicName) + '&type=1&num=1&_=' + Date.now();
-    const res = await fetch(url, { cache: 'no-store' });
-    const j = await res.json();
-    if (j.code === 0 && Array.isArray(j.data)) {
-      j.data.forEach((d) => { if (d && d.msg) out.push(d.msg); });
-    }
-  } catch (e) { /* 网络失败时返回空，调用方显示提示 */ }
-  return out;
+  const list = await fetchTopicMessages(topicName, 20);
+  return list.map((d) => d.msg);
+}
+
+/*
+ * 设备对话锁：所有“发指令 + 等回复”的操作排队执行。
+ *
+ * 之前设置页一进来就同时发起 FP_LIST、APP_INFO、LOG_DUMP 三条指令，三个轮询
+ * 又各自每 1 秒去读一次上报主题，互相把对方要的回复抢走，结果三方全部超时。
+ * 截图里“指纹列表未收到回复 / 设备信息未收到回复”就是这个原因。
+ */
+let devLock = Promise.resolve();
+
+function withDevice(fn) {
+  const run = devLock.then(fn, fn);
+  devLock = run.then(() => {}, () => {});
+  return run;
 }
 
 /* 开门后轮询控制主题，给用户“门已打开/已关闭”的可视化确认；收不到也不报错。 */
@@ -759,19 +780,22 @@ async function readStatusOnce() {
   return null;
 }
 
-/* 轮询控制主题，等待固件对某条指纹指令的回复（按 cmd + seq 匹配） */
+/* 轮询上报主题，等待固件对某条指令的回复（按 cmd + seq 匹配） */
 async function waitFingerprintReport(cmd, timeoutMs, baselineSeq) {
   const deadline = Date.now() + timeoutMs;
+  let baseline = (baselineSeq === null || baselineSeq === undefined) ? null : Number(baselineSeq);
   while (Date.now() < deadline) {
     await delay(900);
     const msgs = await fetchMessages();
     for (const text of msgs) {
       let obj = null;
       try { obj = JSON.parse(text); } catch (e) { continue; }
-      if (!obj || obj.cmd !== cmd) continue;
-      /* 跳过发送前的旧消息，只认新回复（固件带 seq 时才启用过滤） */
-      if (baselineSeq !== null && baselineSeq !== undefined &&
-          obj.seq !== undefined && obj.seq <= baselineSeq) continue;
+      if (!obj) continue;
+      /* 收到“设备上线”说明设备重启过，序号从 1 重新开始，旧基线必须作废，
+         否则重启后的回复会被当成“发送前的旧消息”全部过滤掉 */
+      if (obj.cmd === 'INFO') baseline = null;
+      if (obj.cmd !== cmd) continue;
+      if (baseline !== null && obj.seq !== undefined && obj.seq <= baseline) continue;
       return obj;
     }
   }
@@ -780,29 +804,31 @@ async function waitFingerprintReport(cmd, timeoutMs, baselineSeq) {
 
 function setFpMsg(text, isError) { setMessage($('fpStatus'), text, isError); }
 
-/* 读取指纹列表：发 FP_LIST，然后读状态主题里的 {"cmd":"FP_LIST","items":[...]} 回复 */
+/* 读取指纹列表：发 FP_LIST，然后读上报主题里的 {"cmd":"FP_LIST","items":[...]} 回复 */
 async function refreshFpList(silent) {
   if (!uid()) return;
-  if (!silent) setFpMsg('正在读取列表…', false);
-  try {
-    const baseline = await readStatusOnce();
-    await sendRaw('FP_LIST');
-    const r = await waitFingerprintReport('FP_LIST', 20000, baseline ? baseline.seq : null);
-    if (!r) {
-      setFpMsg('未收到回复。' + (lastFetchInfo || '请检查手机网络和巴法云私钥'), true);
-      return;
+  return withDevice(async () => {
+    if (!silent) setFpMsg('正在读取列表…', false);
+    try {
+      const baseline = await readStatusOnce();
+      await sendRaw('FP_LIST');
+      const r = await waitFingerprintReport('FP_LIST', 20000, baseline ? baseline.seq : 0);
+      if (!r) {
+        setFpMsg('未收到回复。' + (lastFetchInfo || '请检查手机网络和巴法云私钥'), true);
+        return;
+      }
+      if (r.result !== 'ok') {
+        setFpMsg(r.result === 'not_ready' ? '指纹模块未就绪，请检查接线和 3.3V 供电' : '读取列表失败，请重试', true);
+        return;
+      }
+      const items = Array.isArray(r.items) ? r.items : [];
+      renderFpList(items);
+      $('fpCount').textContent = items.length;
+      if (!silent) setFpMsg('共 ' + items.length + ' 枚指纹', false);
+    } catch (e) {
+      setFpMsg('网络发送失败，请检查手机网络', true);
     }
-    if (r.result !== 'ok') {
-      setFpMsg(r.result === 'not_ready' ? '指纹模块未就绪，请检查接线和 3.3V 供电' : '读取列表失败，请重试', true);
-      return;
-    }
-    const items = Array.isArray(r.items) ? r.items : [];
-    renderFpList(items);
-    $('fpCount').textContent = items.length;
-    if (!silent) setFpMsg('共 ' + items.length + ' 枚指纹', false);
-  } catch (e) {
-    setFpMsg('网络发送失败，请检查手机网络', true);
-  }
+  });
 }
 
 function renderFpList(items) {
@@ -822,7 +848,8 @@ function renderFpList(items) {
 
     const name = document.createElement('span');
     name.className = 'fp-name';
-    name.textContent = it.name + '（编号 ' + it.page + '）';
+    const shown = (it.name && String(it.name).trim()) ? it.name : ('未命名' + it.page);
+    name.textContent = shown + '（编号 ' + it.page + '）';
 
     const del = document.createElement('button');
     del.className = 'cmd-btn danger fp-del';
@@ -858,10 +885,11 @@ async function addFingerprint(name) {
   $('fpNameOkBtn').disabled = true;
   $('fpEnrollPanel').hidden = false;
   setMessage(st, '已开始录入，请照串口提示放手指（放→拿，约 5 次）…', false);
+  await withDevice(async () => {
   try {
     const baseline = await readStatusOnce();
     await sendRaw('FP_ENROLL:' + name);
-    const r = await waitFingerprintReport('FP_ENROLL', 240000, baseline ? baseline.seq : null);
+    const r = await waitFingerprintReport('FP_ENROLL', 240000, baseline ? baseline.seq : 0);
     if (!r) {
       setMessage(st, '未收到录入结果。' + (lastFetchInfo || '请查看串口日志'), true);
       return;
@@ -881,59 +909,71 @@ async function addFingerprint(name) {
   } finally {
     $('fpNameOkBtn').disabled = false;
   }
+  });
 }
 
 async function deleteFingerprint(page, name) {
   if (!confirm('确定删除“' + name + '”吗？')) return;
   setFpMsg('正在删除…', false);
-  try {
-    const baseline = await readStatusOnce();
-    await sendRaw('FP_DEL:' + page);
-    const r = await waitFingerprintReport('FP_DEL', 12000, baseline ? baseline.seq : null);
-    if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
-    if (r.result === 'ok') { setFpMsg('已删除“' + name + '”', false); refreshFpList(true); }
-    else { setFpMsg('删除失败，请重试', true); }
-  } catch (e) { setFpMsg('网络发送失败', true); }
+  return withDevice(async () => {
+    try {
+      const baseline = await readStatusOnce();
+      await sendRaw('FP_DEL:' + page);
+      const r = await waitFingerprintReport('FP_DEL', 12000, baseline ? baseline.seq : 0);
+      if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
+      if (r.result === 'ok') {
+        setFpMsg('已删除“' + name + '”', false);
+        /* 放到锁外刷新列表，避免在设备对话中再排队等待自己 */
+        setTimeout(() => refreshFpList(true), 300);
+      } else { setFpMsg('删除失败，请重试', true); }
+    } catch (e) { setFpMsg('网络发送失败', true); }
+  });
 }
 
-function showConfigView() {
+async function showConfigView() {
   $('mainView').hidden = true;
   $('configView').hidden = false;
   setMessage($('configStatus'), '修改后点击“保存到单片机”才会生效', false);
   setFpMsg('', false);
-  refreshFpList(true);
   loadOtaFileCard();
   checkAppUpdate(false, true);  /* 进设置时只刷新版本号，不弹窗打断操作 */
-  refreshDeviceInfo().then(() => checkOta(true)).then(() => {
-    refreshDiagInfo();
-    pullDiag(0);
-    startDiagPolling();
-  });
+  /* 这里的顺序很重要：以前是“同时”发 FP_LIST / APP_INFO / LOG_DUMP 三条指令，
+     设备的回复会互相挤掉，导致三项全部显示“未收到回复”。现在改成一条一条来。 */
+  await refreshDeviceInfo();
+  await checkOta(true);
+  refreshDiagInfo();
+  await refreshFpList(true);
+  startDiagPolling();
 }
 
 /* 读取固件版本、硬件号、芯片型号、指纹数量（固件回 {"cmd":"INFO",...}） */
 async function refreshDeviceInfo() {
   if (!uid()) return;
-  setMessage($('infoStatus'), '正在读取…', false);
-  try {
-    await sendRaw('APP_INFO');
-    const r = await waitFingerprintReport('INFO', 10000, null);
-    if (!r) {
-      setMessage($('infoStatus'), '未收到设备信息。' + (lastFetchInfo || '请确认固件为 V3.6 及以上'), true);
-      return;
+  return withDevice(async () => {
+    setMessage($('infoStatus'), '正在读取…', false);
+    try {
+      /* 记住当前最新序号：只认这条之后的新回复，避免读到上一次的旧 INFO
+         （以前传 null 不过滤，设备重启后会把旧数据当新数据） */
+      const baseline = await readStatusOnce();
+      await sendRaw('APP_INFO');
+      const r = await waitFingerprintReport('INFO', 15000, baseline ? baseline.seq : 0);
+      if (!r) {
+        setMessage($('infoStatus'), '未收到设备信息。' + (lastFetchInfo || '请检查设备是否在线'), true);
+        return;
+      }
+      lastDeviceInfo = r;
+      $('infoFw').textContent = r.fw || '--';
+      $('infoHw').textContent = r.hw || '--';
+      $('infoChip').textContent = (r.chip || '--') + (r.mac ? '　' + r.mac : '');
+      const fpText = (r.fp === undefined || r.fp === null) ? '--' : (r.fp + ' 枚');
+      $('infoFp').textContent = r.fp_ready === false ? (fpText + '（模块未就绪）') : fpText;
+      if (r.fp !== undefined) $('fpCount').textContent = r.fp;
+      refreshDiagInfo();
+      setMessage($('infoStatus'), '已更新', false);
+    } catch (e) {
+      setMessage($('infoStatus'), '网络发送失败，请检查手机网络', true);
     }
-    lastDeviceInfo = r;
-    $('infoFw').textContent = r.fw || '--';
-    $('infoHw').textContent = r.hw || '--';
-    $('infoChip').textContent = (r.chip || '--') + (r.mac ? '　' + r.mac : '');
-    const fpText = (r.fp === undefined || r.fp === null) ? '--' : (r.fp + ' 枚');
-    $('infoFp').textContent = r.fp_ready === false ? (fpText + '（模块未就绪）') : fpText;
-    if (r.fp !== undefined) $('fpCount').textContent = r.fp;
-    refreshDiagInfo();
-    setMessage($('infoStatus'), '已更新', false);
-  } catch (e) {
-    setMessage($('infoStatus'), '网络发送失败，请检查手机网络', true);
-  }
+  });
 }
 
 /* 检查服务器上有没有比设备更新的固件；没有就隐藏升级入口 */
@@ -1245,63 +1285,67 @@ async function saveWebhook() {
   const req = requestId();
   $('webhookSaveBtn').disabled = true;
   setMessage($('webhookStatus'), '正在保存到设备…', false);
-  try {
-    await sendRaw('WEBHOOK:' + sessionPassword + ':' + req + ':' + url);
-    const deadline = Date.now() + 15000;
-    while (Date.now() < deadline) {
-      await delay(1000);
-      const msgs = await fetchTopic('servo003');
-      for (const text of msgs) {
-        const parts = String(text).split(':');
-        if (parts[0] === 'WEBHOOK_OK' && parts[1] === req) {
-          $('webhookInput').value = '';
-          setMessage($('webhookStatus'), '已保存到设备（不再显示完整地址）', false);
-          return;
-        }
-        if (parts[0] === 'WEBHOOK_FAIL' && parts[1] === req) {
-          const reason = parts[2] === 'AUTH' ? '密码已失效' : (parts[2] === 'URL' ? 'webhook 格式不正确' : '设备保存失败');
-          setMessage($('webhookStatus'), reason + '，请重试', true);
-          return;
+  await withDevice(async () => {
+    try {
+      await sendRaw('WEBHOOK:' + sessionPassword + ':' + req + ':' + url);
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        await delay(1000);
+        const msgs = await fetchTopic('servo003');
+        for (const text of msgs) {
+          const parts = String(text).split(':');
+          if (parts[0] === 'WEBHOOK_OK' && parts[1] === req) {
+            $('webhookInput').value = '';
+            setMessage($('webhookStatus'), '已保存到设备（不再显示完整地址）', false);
+            return;
+          }
+          if (parts[0] === 'WEBHOOK_FAIL' && parts[1] === req) {
+            const reason = parts[2] === 'AUTH' ? '密码已失效' : (parts[2] === 'URL' ? 'webhook 格式不正确' : '设备保存失败');
+            setMessage($('webhookStatus'), reason + '，请重试', true);
+            return;
+          }
         }
       }
+      setMessage($('webhookStatus'), '未收到设备回复，请确认设备在线且固件为最新版', true);
+    } catch (e) {
+      setMessage($('webhookStatus'), '发送失败，请检查网络', true);
+    } finally {
+      $('webhookSaveBtn').disabled = false;
     }
-    setMessage($('webhookStatus'), '未收到设备回复，请确认设备在线且固件为最新版', true);
-  } catch (e) {
-    setMessage($('webhookStatus'), '发送失败，请检查网络', true);
-  } finally {
-    $('webhookSaveBtn').disabled = false;
-  }
+  });
 }
 
 async function testWebhook() {
   const req = requestId();
   $('webhookTestBtn').disabled = true;
   setMessage($('webhookStatus'), '正在发送测试消息…', false);
-  try {
-    await sendRaw('WEBHOOK_TEST:' + sessionPassword + ':' + req);
-    const deadline = Date.now() + 35000;
-    while (Date.now() < deadline) {
-      await delay(1000);
-      const msgs = await fetchTopic('servo003');
-      for (const text of msgs) {
-        const parts = String(text).split(':');
-        if (parts[0] === 'WEBHOOK_TEST_OK' && parts[1] === req) {
-          setMessage($('webhookStatus'), '测试消息已发送，请看飞书群', false);
-          return;
-        }
-        if (parts[0] === 'WEBHOOK_TEST_FAIL' && parts[1] === req) {
-          const reason = parts[2] === 'NO_URL' ? '还没有保存 webhook' : (parts[2] === 'AUTH' ? '密码已失效' : '设备发送失败');
-          setMessage($('webhookStatus'), reason + '，请检查', true);
-          return;
+  await withDevice(async () => {
+    try {
+      await sendRaw('WEBHOOK_TEST:' + sessionPassword + ':' + req);
+      const deadline = Date.now() + 35000;
+      while (Date.now() < deadline) {
+        await delay(1000);
+        const msgs = await fetchTopic('servo003');
+        for (const text of msgs) {
+          const parts = String(text).split(':');
+          if (parts[0] === 'WEBHOOK_TEST_OK' && parts[1] === req) {
+            setMessage($('webhookStatus'), '测试消息已发送，请看飞书群', false);
+            return;
+          }
+          if (parts[0] === 'WEBHOOK_TEST_FAIL' && parts[1] === req) {
+            const reason = parts[2] === 'NO_URL' ? '还没有保存 webhook' : (parts[2] === 'AUTH' ? '密码已失效' : '设备发送失败');
+            setMessage($('webhookStatus'), reason + '，请检查', true);
+            return;
+          }
         }
       }
+      setMessage($('webhookStatus'), '未收到测试结果，请检查 webhook 和设备网络', true);
+    } catch (e) {
+      setMessage($('webhookStatus'), '发送失败，请检查网络', true);
+    } finally {
+      $('webhookTestBtn').disabled = false;
     }
-    setMessage($('webhookStatus'), '未收到测试结果，请检查 webhook 和设备网络', true);
-  } catch (e) {
-    setMessage($('webhookStatus'), '发送失败，请检查网络', true);
-  } finally {
-    $('webhookTestBtn').disabled = false;
-  }
+  });
 }
 
 function startDiagPolling() {
@@ -1430,21 +1474,25 @@ $('fpNameOkBtn').addEventListener('click', () => {
 $('fpNameInput').addEventListener('keydown', (event) => {
   if (event.key === 'Enter') $('fpNameOkBtn').click();
 });
-$('fpRefreshBtn').addEventListener('click', () => { refreshFpList(false); refreshDeviceInfo(); });
+$('fpRefreshBtn').addEventListener('click', () => { refreshFpList(false); });
 $('infoRefreshBtn').addEventListener('click', () => refreshDeviceInfo());
 
 $('fpClearBtn').addEventListener('click', async () => {
   if (!requireConnection()) return;
   if (!confirm('确定清空全部指纹吗？清空后需要重新录入。')) return;
   setFpMsg('正在清空…', false);
-  try {
-    const baseline = await readStatusOnce();
-    await sendRaw('FP_CLEAR');
-    const r = await waitFingerprintReport('FP_CLEAR', 12000, baseline ? baseline.seq : null);
-    if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
-    if (r.result === 'ok') { setFpMsg('指纹库已清空', false); refreshFpList(true); }
-    else { setFpMsg('清空失败，请重试', true); }
-  } catch (e) { setFpMsg('网络发送失败', true); }
+  await withDevice(async () => {
+    try {
+      const baseline = await readStatusOnce();
+      await sendRaw('FP_CLEAR');
+      const r = await waitFingerprintReport('FP_CLEAR', 12000, baseline ? baseline.seq : 0);
+      if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
+      if (r.result === 'ok') {
+        setFpMsg('指纹库已清空', false);
+        setTimeout(() => refreshFpList(true), 300);
+      } else { setFpMsg('清空失败，请重试', true); }
+    } catch (e) { setFpMsg('网络发送失败', true); }
+  });
 });
 
 $('otaCheckBtn').addEventListener('click', () => checkOta(false));
