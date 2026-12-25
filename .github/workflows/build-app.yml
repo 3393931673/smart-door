@@ -87,6 +87,8 @@ jobs:
           }
           echo "assets/public 已生成："
           ls -la android/app/src/main/assets/public/
+          # 恢复带占位符的源文件：避免注入后的密钥被误提交，也避免后面 git pull --rebase 因未暂存修改失败
+          git -C .. checkout -- door_app/index.html
 
       # 签名密钥不入库：jks 走 base64 Secret，密码走 Secret
       - name: 准备签名密钥
@@ -166,7 +168,7 @@ jobs:
             # 固件/App 两个工作流会同时提交产物，push 可能因并发被拒，重试即可
             ok=0
             for i in 1 2 3 4 5; do
-              git pull --rebase origin main || true
+              git pull --rebase --autostash origin main || true
               if git push origin main; then ok=1; break; fi
               echo "推送冲突，重试 $i"; sleep 3
             done
