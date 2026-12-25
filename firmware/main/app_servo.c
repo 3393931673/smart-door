@@ -16,6 +16,7 @@
  * ===================================================================== */
 #include "app_servo.h"
 #include "app_config.h"
+#include "cmd_auth.h"
 #include "bemfa_mqtt.h"
 #include "fingerprint_driver.h"
 #include "ota_service.h"
@@ -63,8 +64,10 @@ typedef enum {
 #define FP_CMD_DEL_PREFIX      "FP_DEL:"
 /* 设备信息查询指令：App 发 APP_INFO，固件回一条 INFO JSON */
 #define APP_INFO_CMD           "APP_INFO"
+/* 退出诊断模式：App 离开诊断页时发，立刻停止往 servo004 推日志 */
+#define DIAG_OFF_CMD           "DIAG_OFF"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.8.11"
+#define APP_FW_VERSION         "V3.9.0"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -78,7 +81,15 @@ typedef struct {
     char password[APP_CFG_PASSWORD_MAX_LEN + 1];
 } door_config_t;
 
+/*
+ * 三条独立队列，避免慢操作互相阻塞：
+ *   s_door_queue  : 开门动作（会阻塞保持 1~60 秒）
+ *   s_admin_queue : 指纹管理 / 设备信息 / 诊断日志 / webhook（可能耗时数分钟或几十秒）
+ *   s_cmd_queue   : 参数配置 / 密码修改 / OTA 触发（快速完成）
+ */
+static QueueHandle_t s_door_queue = NULL;
 static QueueHandle_t s_cmd_queue = NULL;
+static QueueHandle_t s_admin_queue = NULL;
 /* 以下几个 volatile 标志会被多个任务读写，用 volatile 防止被编译器优化掉 */
 static volatile bool s_busy = false;        /* 开门动作执行中（防重入） */
 static volatile bool s_fp_ready = false;    /* 指纹模块是否初始化成功 */
@@ -202,10 +213,95 @@ static bool config_password_valid(const char *password)
     return true;
 }
 
-static bool config_password_matches(const char *password)
+/* 密码比较结果：区分普通错误与锁定中，App 可据此提示用户 */
+typedef enum {
+    AUTH_RESULT_OK = 0,
+    AUTH_RESULT_FAIL = 1,
+    AUTH_RESULT_LOCKED = 2,
+} auth_result_t;
+
+/* 常量时间比较，避免通过响应时间逐位猜测密码 */
+static bool constant_time_str_equal(const char *a, const char *b)
 {
-    /* 空指针或内容不一致都视为验证失败 */
-    return password && strcmp(password, s_config.password) == 0;
+    if (!a || !b) {
+        return false;
+    }
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    size_t n = la > lb ? la : lb;
+    volatile uint8_t diff = (uint8_t)(la ^ lb);
+    for (size_t i = 0; i < n; i++) {
+        uint8_t ca = (i < la) ? (uint8_t)a[i] : 0;
+        uint8_t cb = (i < lb) ? (uint8_t)b[i] : 0;
+        diff |= (uint8_t)(ca ^ cb);
+    }
+    return diff == 0;
+}
+
+static portMUX_TYPE s_auth_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t     s_auth_fail_count = 0;
+static TickType_t  s_auth_lock_until = 0;
+
+/* 校验设置密码：连续错 5 次锁定 60 秒 */
+static auth_result_t auth_check_password(const char *password)
+{
+    if (!password) {
+        return AUTH_RESULT_FAIL;
+    }
+    TickType_t now = xTaskGetTickCount();
+    bool just_locked = false;
+    portENTER_CRITICAL(&s_auth_mux);
+    if (s_auth_lock_until != 0) {
+        if ((int32_t)(now - s_auth_lock_until) < 0) {
+            portEXIT_CRITICAL(&s_auth_mux);
+            return AUTH_RESULT_LOCKED;
+        }
+        s_auth_lock_until = 0;
+    }
+    bool ok = constant_time_str_equal(password, s_config.password);
+    if (ok) {
+        s_auth_fail_count = 0;
+    } else {
+        if (s_auth_fail_count < 255) {
+            s_auth_fail_count++;
+        }
+        if (s_auth_fail_count >= APP_AUTH_MAX_FAILS) {
+            s_auth_fail_count = 0;
+            s_auth_lock_until = now + pdMS_TO_TICKS(APP_AUTH_LOCKOUT_S * 1000);
+            just_locked = true;
+        }
+    }
+    portEXIT_CRITICAL(&s_auth_mux);
+    if (just_locked) {
+        ESP_LOGW(TAG, "[安全] 密码连续错误 %d 次，锁定 %d 秒",
+                 APP_AUTH_MAX_FAILS, APP_AUTH_LOCKOUT_S);
+    }
+    return ok ? AUTH_RESULT_OK : AUTH_RESULT_FAIL;
+}
+
+static const char *auth_result_str(auth_result_t r)
+{
+    return (r == AUTH_RESULT_LOCKED) ? "LOCKED" : "AUTH";
+}
+
+/* 把 "密码[:剩余内容]" 拆成密码与剩余部分（剩余部分可再含 ':'） */
+static bool split_password_prefix(const char *data, char *pwd, size_t pwd_cap,
+                                  const char **rest)
+{
+    if (!data || !pwd || pwd_cap == 0) {
+        return false;
+    }
+    const char *colon = strchr(data, ':');
+    size_t len = colon ? (size_t)(colon - data) : strlen(data);
+    if (len == 0 || len >= pwd_cap) {
+        return false;
+    }
+    memcpy(pwd, data, len);
+    pwd[len] = '\0';
+    if (rest) {
+        *rest = colon ? colon + 1 : "";
+    }
+    return true;
 }
 
 static esp_err_t config_save(void)
@@ -353,10 +449,13 @@ static void do_cfg_auth(char *data)
     }
 
     char reply[96];
-    if (config_password_matches(password)) {
+    auth_result_t ar = auth_check_password(password);
+    if (ar == AUTH_RESULT_OK) {
         /* 验证通过：把当前角度和保持秒数一起回给 App */
         snprintf(reply, sizeof(reply), "AUTH_OK:%s:%d:%lu", request_id,
                  s_config.angle, (unsigned long)(s_config.hold_ms / 1000));
+    } else if (ar == AUTH_RESULT_LOCKED) {
+        snprintf(reply, sizeof(reply), "AUTH_FAIL:%s:LOCKED", request_id);
     } else {
         snprintf(reply, sizeof(reply), "AUTH_FAIL:%s", request_id);
     }
@@ -377,9 +476,10 @@ static void do_cfg_set(char *data)
     }
 
     char reply[96];
-    /* 第一步：密码不对直接拒绝 */
-    if (!config_password_matches(password)) {
-        snprintf(reply, sizeof(reply), "CFG_FAIL:%s:AUTH", request_id);
+    /* 第一步：密码不对直接拒绝（连续错多次会被锁定） */
+    auth_result_t ar = auth_check_password(password);
+    if (ar != AUTH_RESULT_OK) {
+        snprintf(reply, sizeof(reply), "CFG_FAIL:%s:%s", request_id, auth_result_str(ar));
         publish_config_reply(reply);
         return;
     }
@@ -427,8 +527,9 @@ static void do_cfg_password(char *data)
 
     char reply[96];
     /* 先校验旧密码，再校验新密码格式 */
-    if (!config_password_matches(old_password)) {
-        snprintf(reply, sizeof(reply), "PWD_FAIL:%s:AUTH", request_id);
+    auth_result_t ar = auth_check_password(old_password);
+    if (ar != AUTH_RESULT_OK) {
+        snprintf(reply, sizeof(reply), "PWD_FAIL:%s:%s", request_id, auth_result_str(ar));
         publish_config_reply(reply);
         return;
     }
@@ -439,7 +540,9 @@ static void do_cfg_password(char *data)
     }
 
     door_config_t previous = s_config;
+    portENTER_CRITICAL(&s_auth_mux);
     strlcpy(s_config.password, new_password, sizeof(s_config.password));
+    portEXIT_CRITICAL(&s_auth_mux);
     /* 写 NVS 失败同样回滚 */
     if (config_save() != ESP_OK) {
         s_config = previous;
@@ -463,16 +566,16 @@ static void do_door_action(const char *source)
 
     ESP_LOGI(TAG, "[门锁] 开门 -> %d 度，保持 %lu ms（约 %lu 秒），来源=%s",
              angle, (unsigned long)hold_ms, (unsigned long)(hold_ms / 1000), source);
-    /* 先转到开门角度，并立即上报状态 */
-    servo_driver_set_angle(angle);
+    /* 平滑转到开门角度（约 400ms），减小瞬间电流冲击与齿轮噪音，并立即上报状态 */
+    servo_driver_set_angle_smooth(angle, 400);
     publish_servo_status(angle, source);
 
     /* 在独立任务里阻塞，不影响 MQTT 事件循环 */
     vTaskDelay(pdMS_TO_TICKS(hold_ms));
 
-    /* 保持时间到，回到关门角度 */
+    /* 保持时间到，平滑回到关门角度 */
     ESP_LOGI(TAG, "[门锁] 保持结束，关门 -> %d 度", APP_ANGLE_IDLE);
-    servo_driver_set_angle(APP_ANGLE_IDLE);
+    servo_driver_set_angle_smooth(APP_ANGLE_IDLE, 400);
     publish_servo_status(APP_ANGLE_IDLE, source);
 }
 
@@ -491,9 +594,35 @@ static const char *fp_err_name(esp_err_t err)
     }
 }
 
-static void do_fp_enroll(const char *name)
+/* 敏感指令密码校验失败时的统一回复，App 收到后引导用户回设置页重新验证密码 */
+static void publish_auth_fail(const char *cmd_name)
+{
+    char reply[96];
+    snprintf(reply, sizeof(reply),
+             "{\"cmd\":\"%s\",\"result\":\"auth_fail\"}", cmd_name);
+    publish_fp_report(reply);
+}
+
+static void do_fp_enroll(const char *data)
 {
     char report[256];
+    char pwd[APP_CFG_PASSWORD_MAX_LEN + 1];
+    const char *name = "";
+    if (!split_password_prefix(data, pwd, sizeof(pwd), &name)) {
+        publish_fp_report("{\"cmd\":\"FP_ENROLL\",\"result\":\"bad_args\"}");
+        return;
+    }
+    if (auth_check_password(pwd) != AUTH_RESULT_OK) {
+        publish_auth_fail("FP_ENROLL");
+        return;
+    }
+    if (strlen(name) > FP_NAME_MAX_BYTES) {
+        snprintf(report, sizeof(report),
+                 "{\"cmd\":\"FP_ENROLL\",\"result\":\"bad_name\",\"max\":%d}",
+                 FP_NAME_MAX_BYTES);
+        publish_fp_report(report);
+        return;
+    }
 
     if (!s_fp_ready) {
         publish_fp_report("{\"cmd\":\"FP_ENROLL\",\"result\":\"not_ready\"}");
@@ -593,10 +722,16 @@ static void do_fp_enroll(const char *name)
     }
 }
 
-/* 上报指纹列表：遍历已有模板的编号，带上保存过的名称 */
-static void do_fp_list(void)
+/* 上报指纹列表：遍历已有模板的编号，带上保存过的名称（含指纹信息，需密码） */
+static void do_fp_list(const char *data)
 {
     static char report[4096];
+    char pwd[APP_CFG_PASSWORD_MAX_LEN + 1];
+    if (!split_password_prefix(data, pwd, sizeof(pwd), NULL) ||
+        auth_check_password(pwd) != AUTH_RESULT_OK) {
+        publish_auth_fail("FP_LIST");
+        return;
+    }
 
     if (!s_fp_ready) {
         publish_fp_report("{\"cmd\":\"FP_LIST\",\"result\":\"not_ready\"}");
@@ -661,10 +796,28 @@ static void do_fp_list(void)
     ESP_LOGI(TAG, "[指纹] 列表上报：共 %d 枚", items);
 }
 
-/* 删除指定编号的指纹（连同名称一起删） */
-static void do_fp_del(uint16_t page)
+/* 删除指定编号的指纹（连同名称一起删），报文格式 pwd:page */
+static void do_fp_del(const char *data)
 {
     char report[160];
+    char pwd[APP_CFG_PASSWORD_MAX_LEN + 1];
+    const char *page_s = NULL;
+    if (!split_password_prefix(data, pwd, sizeof(pwd), &page_s) || !page_s[0]) {
+        publish_fp_report("{\"cmd\":\"FP_DEL\",\"result\":\"bad_args\"}");
+        return;
+    }
+    if (auth_check_password(pwd) != AUTH_RESULT_OK) {
+        publish_auth_fail("FP_DEL");
+        return;
+    }
+    char *end = NULL;
+    long page = strtol(page_s, &end, 10);
+    if (!end || *end != '\0' || page < 0 || page >= APP_FP_MAX_TEMPLATES) {
+        snprintf(report, sizeof(report),
+                 "{\"cmd\":\"FP_DEL\",\"result\":\"range\"}");
+        publish_fp_report(report);
+        return;
+    }
 
     if (!s_fp_ready) {
         publish_fp_report("{\"cmd\":\"FP_DEL\",\"result\":\"not_ready\"}");
@@ -672,26 +825,32 @@ static void do_fp_del(uint16_t page)
     }
 
     fp_pause_scan();
-    esp_err_t ret = fingerprint_driver_delete_page(page);
+    esp_err_t ret = fingerprint_driver_delete_page((uint16_t)page);
     s_fp_scan_enabled = true;
 
     if (ret == ESP_OK) {
-        fp_name_save(page, NULL);
-        ESP_LOGI(TAG, "[指纹] 已删除编号 %u", (unsigned)page);
+        fp_name_save((uint16_t)page, NULL);
+        ESP_LOGI(TAG, "[指纹] 已删除编号 %ld", page);
     } else {
-        DIAG_W(DIAG_MOD_FP, ret, "指纹删除失败：编号=%u 原因=%s",
-               (unsigned)page, fp_err_name(ret));
+        DIAG_W(DIAG_MOD_FP, ret, "指纹删除失败：编号=%ld 原因=%s",
+               page, fp_err_name(ret));
     }
 
     snprintf(report, sizeof(report),
-             "{\"cmd\":\"FP_DEL\",\"result\":\"%s\",\"page\":%u,\"err\":\"%s\"}",
-             ret == ESP_OK ? "ok" : "fail", (unsigned)page, fp_err_name(ret));
+             "{\"cmd\":\"FP_DEL\",\"result\":\"%s\",\"page\":%ld,\"err\":\"%s\"}",
+             ret == ESP_OK ? "ok" : "fail", page, fp_err_name(ret));
     publish_fp_report(report);
 }
 
-static void do_fp_clear(void)
+static void do_fp_clear(const char *data)
 {
     char report[128];
+    char pwd[APP_CFG_PASSWORD_MAX_LEN + 1];
+    if (!split_password_prefix(data, pwd, sizeof(pwd), NULL) ||
+        auth_check_password(pwd) != AUTH_RESULT_OK) {
+        publish_auth_fail("FP_CLEAR");
+        return;
+    }
 
     if (!s_fp_ready) {
         publish_fp_report("{\"cmd\":\"FP_CLEAR\",\"result\":\"not_ready\"}");
@@ -714,10 +873,16 @@ static void do_fp_clear(void)
     publish_fp_report(report);
 }
 
-static void do_fp_count(void)
+static void do_fp_count(const char *data)
 {
     char report[128];
     uint16_t count = 0;
+    char pwd[APP_CFG_PASSWORD_MAX_LEN + 1];
+    if (!split_password_prefix(data, pwd, sizeof(pwd), NULL) ||
+        auth_check_password(pwd) != AUTH_RESULT_OK) {
+        publish_auth_fail("FP_COUNT");
+        return;
+    }
 
     if (!s_fp_ready) {
         publish_fp_report("{\"cmd\":\"FP_COUNT\",\"result\":\"not_ready\"}");
@@ -770,11 +935,28 @@ static void do_report_info(void)
              APP_FW_VERSION, hw, (unsigned)count);
 }
 
-static void enqueue_cmd(servo_cmd_type_t type, const char *source, const char *data)
+/* 轻量心跳：App 只用它判断设备在线，不写入活动流 */
+static void publish_heartbeat(void)
 {
+    if (!wifi_service_is_connected() || !bemfa_mqtt_is_connected()) {
+        return;
+    }
+    char payload[160];
+    snprintf(payload, sizeof(payload),
+             "{\"cmd\":\"HB\",\"fw\":\"%s\",\"up\":%lu,\"seq\":%lu}",
+             APP_FW_VERSION, (unsigned long)diag_uptime_s(),
+             (unsigned long)next_event_seq());
+    (void)bemfa_mqtt_publish(status_topic(), payload);
+}
+
+static bool enqueue_to(QueueHandle_t queue, servo_cmd_type_t type,
+                       const char *source, const char *data)
+{
+    if (!queue) {
+        return false;
+    }
     servo_cmd_t cmd = { 0 };
     cmd.type = type;
-    /* source/data 都是定长数组，用 strncpy 限制长度并保留 '\0' */
     if (source) {
         strncpy(cmd.source, source, sizeof(cmd.source) - 1);
     }
@@ -782,10 +964,24 @@ static void enqueue_cmd(servo_cmd_type_t type, const char *source, const char *d
         strncpy(cmd.data, data, sizeof(cmd.data) - 1);
     }
     /* 最多等 100ms 入队，队列满就丢弃并告警 */
-    if (xQueueSend(s_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
+    if (xQueueSend(queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
         DIAG_W(DIAG_MOD_SYS, type, "命令队列已满，cmd=%d 被丢弃", (int)type);
         ESP_LOGW(TAG, "queue full, cmd %d dropped", type);
+        return false;
     }
+    return true;
+}
+
+/* 快速指令：参数配置 / 改密 / OTA 触发 */
+static void enqueue_cmd(servo_cmd_type_t type, const char *source, const char *data)
+{
+    enqueue_to(s_cmd_queue, type, source, data);
+}
+
+/* 慢指令：指纹管理 / 设备信息 / 诊断日志 / webhook（独立任务，不阻塞开门与配置） */
+static void enqueue_admin(servo_cmd_type_t type, const char *source, const char *data)
+{
+    enqueue_to(s_admin_queue, type, source, data);
 }
 
 /* 远程诊断：解析 pwd:page:req，把一页日志发到 servo004 */
@@ -807,7 +1003,7 @@ static void do_diag_dump(const char *data)
     const char *page_s = p1 + 1;
     const char *req = p2 + 1;
 
-    if (!config_password_matches(pwd)) {
+    if (auth_check_password(pwd) != AUTH_RESULT_OK) {
         char reply[160];
         snprintf(reply, sizeof(reply),
                  "{\"cmd\":\"LOG\",\"v\":1,\"req\":\"%s\",\"err\":\"AUTH\"}", req);
@@ -847,7 +1043,7 @@ static void do_webhook_set(const char *data)
     const char *url = p2 + 1;
 
     char reply[180];
-    if (!config_password_matches(pwd)) {
+    if (auth_check_password(pwd) != AUTH_RESULT_OK) {
         snprintf(reply, sizeof(reply), "WEBHOOK_FAIL:%s:AUTH", req);
     } else {
         esp_err_t ret = diag_set_webhook(url);
@@ -878,7 +1074,7 @@ static void do_webhook_test(const char *data)
     const char *req = p1 + 1;
 
     char reply[160];
-    if (!config_password_matches(pwd)) {
+    if (auth_check_password(pwd) != AUTH_RESULT_OK) {
         snprintf(reply, sizeof(reply), "WEBHOOK_TEST_FAIL:%s:AUTH", req);
     } else {
         esp_err_t ret = diag_test_webhook();
@@ -919,7 +1115,8 @@ static bool enqueue_trigger(const char *source)
         strncpy(cmd.source, source, sizeof(cmd.source) - 1);
     }
     /* 入队失败要回滚 s_busy，否则之后再也开不了门 */
-    if (xQueueSend(s_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
+    if (!s_door_queue ||
+        xQueueSend(s_door_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
         s_busy = false;
         return false;
     }
@@ -930,10 +1127,100 @@ static bool enqueue_trigger(const char *source)
 /* 任务                                                                */
 /* ------------------------------------------------------------------ */
 
+static void publish_ota_reply(const char *cmd, const char *error, const char *req)
+{
+    char report[192];
+    if (error) {
+        snprintf(report, sizeof(report),
+                 "{\"cmd\":\"%s\",\"error\":\"%s\",\"req\":\"%s\"}",
+                 cmd, error, req ? req : "");
+    } else {
+        snprintf(report, sizeof(report),
+                 "{\"cmd\":\"%s\",\"req\":\"%s\"}", cmd, req ? req : "");
+    }
+    publish_fp_report(report);
+}
+
+/* OTA 指令数据格式：pwd:sha256:req，sha256 来自发布清单 version.json */
+static void do_ota_start(const char *data)
+{
+    char pwd[APP_CFG_PASSWORD_MAX_LEN + 1];
+    const char *rest = NULL;
+    if (!split_password_prefix(data, pwd, sizeof(pwd), &rest)) {
+        publish_ota_reply("OTA_FAIL", "BAD_ARGS", "");
+        return;
+    }
+    const char *colon = strchr(rest, ':');
+    if (!colon || (size_t)(colon - rest) != 64) {
+        publish_ota_reply("OTA_FAIL", "BAD_SHA", "");
+        return;
+    }
+    char sha[65];
+    memcpy(sha, rest, 64);
+    sha[64] = '\0';
+    for (int i = 0; i < 64; i++) {
+        char c = sha[i];
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!hex) {
+            publish_ota_reply("OTA_FAIL", "BAD_SHA", "");
+            return;
+        }
+    }
+
+    const char *req_raw = colon + 1;
+    size_t rlen = strlen(req_raw);
+    if (rlen == 0 || rlen > 40) {
+        publish_ota_reply("OTA_FAIL", "BAD_REQ", "");
+        return;
+    }
+    for (size_t i = 0; i < rlen; i++) {
+        char c = req_raw[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+        if (!ok) {
+            publish_ota_reply("OTA_FAIL", "BAD_REQ", "");
+            return;
+        }
+    }
+    char req[41];
+    strlcpy(req, req_raw, sizeof(req));
+
+    if (auth_check_password(pwd) != AUTH_RESULT_OK) {
+        publish_ota_reply("OTA_FAIL", "AUTH", req);
+        return;
+    }
+    if (!wifi_service_is_connected()) {
+        publish_ota_reply("OTA_FAIL", "NO_NET", req);
+        return;
+    }
+
+    ESP_LOGI(TAG, "OTA upgrade command received, sha256=%.8s..., req=%s", sha, req);
+    esp_err_t ret = ota_service_start_upgrade(APP_OTA_FIRMWARE_URL, sha, req);
+    if (ret != ESP_OK) {
+        publish_ota_reply("OTA_FAIL", esp_err_to_name(ret), req);
+    }
+}
+
 /*
- * 舵机/业务动作任务：
- *   CMD_TRIGGER   -> 转 90° -> 保持 5s -> 回 0°
- *   其它指令       -> 录入/清空/查询指纹、OTA
+ * 开门任务：只负责舵机动作。保持 1~60 秒期间只阻塞这个任务，
+ * 不会再把配置、指纹查询、心跳等指令全部卡住。
+ */
+static void door_task(void *arg)
+{
+    servo_cmd_t cmd;
+    while (1) {
+        if (xQueueReceive(s_door_queue, &cmd, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (cmd.type == CMD_TRIGGER) {
+            do_door_action(cmd.source[0] ? cmd.source : "unknown");
+        }
+        s_busy = false;
+    }
+}
+
+/*
+ * 快速指令任务：配置 / 改密 / OTA 触发（都在百毫秒级完成）
  */
 static void servo_action_task(void *arg)
 {
@@ -946,30 +1233,60 @@ static void servo_action_task(void *arg)
         }
 
         switch (cmd.type) {
-        case CMD_TRIGGER:
-            /* 开门：执行完才清除忙标志，允许下一次触发 */
-            do_door_action(cmd.source[0] ? cmd.source : "unknown");
-            s_busy = false;
+        case CMD_OTA_START:
+            do_ota_start(cmd.data);
             break;
 
+        case CMD_CFG_AUTH:
+            do_cfg_auth(cmd.data);
+            break;
+
+        case CMD_CFG_SET:
+            do_cfg_set(cmd.data);
+            break;
+
+        case CMD_CFG_PASSWORD:
+            do_cfg_password(cmd.data);
+            break;
+
+        default:
+            break;
+        }
+    }
+}
+
+/*
+ * 慢指令任务：指纹录入/列表/删除/清空/计数、设备信息、诊断日志、webhook。
+ * 指纹录入最长几分钟、HTTP 诊断最长几十秒，独立任务运行避免影响开门。
+ */
+static void admin_task(void *arg)
+{
+    servo_cmd_t cmd;
+
+    while (1) {
+        if (xQueueReceive(s_admin_queue, &cmd, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        switch (cmd.type) {
         case CMD_FP_ENROLL:
             do_fp_enroll(cmd.data);
             break;
 
         case CMD_FP_LIST:
-            do_fp_list();
+            do_fp_list(cmd.data);
             break;
 
         case CMD_FP_DEL:
-            do_fp_del((uint16_t)atoi(cmd.data));
+            do_fp_del(cmd.data);
             break;
 
         case CMD_FP_CLEAR:
-            do_fp_clear();
+            do_fp_clear(cmd.data);
             break;
 
         case CMD_FP_COUNT:
-            do_fp_count();
+            do_fp_count(cmd.data);
             break;
 
         case CMD_DEV_INFO:
@@ -986,24 +1303,6 @@ static void servo_action_task(void *arg)
 
         case CMD_WEBHOOK_TEST:
             do_webhook_test(cmd.data);
-            break;
-
-        case CMD_OTA_START:
-            /* OTA 会自己再起任务，这里只负责触发 */
-            ESP_LOGI(TAG, "OTA upgrade command received");
-            ota_service_start_upgrade(APP_OTA_FIRMWARE_URL);
-            break;
-
-        case CMD_CFG_AUTH:
-            do_cfg_auth(cmd.data);
-            break;
-
-        case CMD_CFG_SET:
-            do_cfg_set(cmd.data);
-            break;
-
-        case CMD_CFG_PASSWORD:
-            do_cfg_password(cmd.data);
             break;
 
         default:
@@ -1088,12 +1387,81 @@ static void fp_scan_task(void *arg)
 }
 
 /*
+ * 指令分发：cmd 为不带前缀的指令名（OPEN/AUTH/CFG/PWD/FP_xxx 等），
+ * data 为冒号后的参数部分。signed_ok 表示是否通过 V2 签名校验。
+ *   - 开门(OPEN)、指纹增删改(FP_ENROLL/FP_DEL/FP_CLEAR)、OTA_START 只接受签名指令；
+ *   - 其它指令即使走旧版明文（兼容模式），内部也必须再通过设备设置密码校验。
+ */
+static void dispatch_command(const char *cmd, const char *data, bool signed_ok)
+{
+    if (!cmd || !data) {
+        return;
+    }
+
+    /* 危险指令：旧版明文一律拒绝（on/off 也不在允许列表里） */
+    bool dangerous = (strcmp(cmd, "OPEN") == 0) ||
+                     (strcmp(cmd, "FP_ENROLL") == 0) ||
+                     (strcmp(cmd, "FP_DEL") == 0) ||
+                     (strcmp(cmd, "FP_CLEAR") == 0) ||
+                     (strcmp(cmd, "OTA_START") == 0);
+    if (dangerous && !signed_ok) {
+        ESP_LOGW(TAG, "[安全] 未签名的危险指令被拒绝：%s", cmd);
+        return;
+    }
+
+    if (strcmp(cmd, "OPEN") == 0) {
+        if (!enqueue_trigger("mqtt")) {
+            ESP_LOGW(TAG, "busy, MQTT open command dropped");
+        }
+        return;
+    }
+
+    char payload[320];
+    if (strcmp(cmd, "AUTH") == 0) {
+        if (strlen(data) + 6 >= sizeof(payload)) return;
+        snprintf(payload, sizeof(payload), "AUTH:%s", data);
+        enqueue_cmd(CMD_CFG_AUTH, "mqtt", payload);
+    } else if (strcmp(cmd, "CFG") == 0) {
+        if (strlen(data) + 5 >= sizeof(payload)) return;
+        snprintf(payload, sizeof(payload), "CFG:%s", data);
+        enqueue_cmd(CMD_CFG_SET, "mqtt", payload);
+    } else if (strcmp(cmd, "PWD") == 0) {
+        if (strlen(data) + 5 >= sizeof(payload)) return;
+        snprintf(payload, sizeof(payload), "PWD:%s", data);
+        enqueue_cmd(CMD_CFG_PASSWORD, "mqtt", payload);
+    } else if (strcmp(cmd, "OTA_START") == 0) {
+        enqueue_cmd(CMD_OTA_START, "mqtt", data);
+    } else if (strcmp(cmd, "FP_ENROLL") == 0) {
+        enqueue_admin(CMD_FP_ENROLL, "mqtt", data);
+    } else if (strcmp(cmd, "FP_LIST") == 0) {
+        enqueue_admin(CMD_FP_LIST, "mqtt", data);
+    } else if (strcmp(cmd, "FP_DEL") == 0) {
+        enqueue_admin(CMD_FP_DEL, "mqtt", data);
+    } else if (strcmp(cmd, "FP_CLEAR") == 0) {
+        enqueue_admin(CMD_FP_CLEAR, "mqtt", data);
+    } else if (strcmp(cmd, "FP_COUNT") == 0) {
+        enqueue_admin(CMD_FP_COUNT, "mqtt", data);
+    } else if (strcmp(cmd, "APP_INFO") == 0) {
+        enqueue_admin(CMD_DEV_INFO, "mqtt", NULL);
+    } else if (strcmp(cmd, "LOG_DUMP") == 0) {
+        enqueue_admin(CMD_DIAG_DUMP, "mqtt", data);
+    } else if (strcmp(cmd, "WEBHOOK") == 0) {
+        enqueue_admin(CMD_WEBHOOK_SET, "mqtt", data);
+    } else if (strcmp(cmd, "WEBHOOK_TEST") == 0) {
+        enqueue_admin(CMD_WEBHOOK_TEST, "mqtt", data);
+    } else if (strcmp(cmd, "DIAG_OFF") == 0) {
+        diag_session_close();
+    } else {
+        ESP_LOGW(TAG, "unknown command: %s (signed=%d)", cmd, signed_ok ? 1 : 0);
+    }
+}
+
+/*
  * 巴法云消息回调。
- * 只做「识别指令 + 投递队列」，密码、数值校验和 NVS 写入都在动作任务中执行。
+ * 只做「验签 + 解析指令 + 投递队列」；密码、数值校验和 NVS 写入都在任务中执行。
  *
- *   AUTH:密码:请求号                 -> 设置页密码验证
- *   CFG:密码:角度:保持秒数:请求号     -> 修改舵机参数
- *   PWD:旧密码:新密码:请求号          -> 修改设置页密码
+ * V2 签名报文格式：V2:<cmd>:<ts>:<nonce>:<sig>:<data>
+ * 旧版明文指令仅在 APP_ALLOW_LEGACY_CMDS=1 时放行受限指令（且仍需设置密码）。
  */
 static void on_bemfa_message(const char *topic, const char *data, int data_len)
 {
@@ -1101,181 +1469,101 @@ static void on_bemfa_message(const char *topic, const char *data, int data_len)
         return;
     }
 
-    /* 忽略设备自己发布到控制主题的回复，避免形成消息循环。 */
-    if ((data_len >= 5 && memcmp(data, "AUTH_", 5) == 0) ||
-        (data_len >= 4 && memcmp(data, "CFG_", 4) == 0) ||
-        (data_len >= 4 && memcmp(data, "PWD_", 4) == 0)) {
-        return;
-    }
-
-    if (data_len >= 5 && memcmp(data, "AUTH:", 5) == 0) {
-        /* 只允许单条报文 <= 95 字节，超长疑似异常，丢弃 */
-        char payload[96];
-        if (data_len >= (int)sizeof(payload)) return;
-        memcpy(payload, data, data_len);
-        payload[data_len] = '\0';
-        enqueue_cmd(CMD_CFG_AUTH, "mqtt", payload);
-        return;
-    }
-    if (data_len >= 4 && memcmp(data, "CFG:", 4) == 0) {
-        /* 参数修改：同样先拷贝再入队，避免持有 MQTT 缓冲 */
-        char payload[96];
-        if (data_len >= (int)sizeof(payload)) return;
-        memcpy(payload, data, data_len);
-        payload[data_len] = '\0';
-        enqueue_cmd(CMD_CFG_SET, "mqtt", payload);
-        return;
-    }
-    if (data_len >= 4 && memcmp(data, "PWD:", 4) == 0) {
-        /* 修改密码：拷贝后交给动作任务解析 */
-        char payload[96];
-        if (data_len >= (int)sizeof(payload)) return;
-        memcpy(payload, data, data_len);
-        payload[data_len] = '\0';
-        enqueue_cmd(CMD_CFG_PASSWORD, "mqtt", payload);
-        return;
-    }
-
-    /* 远程诊断：拉取日志（入队前剥掉 "LOG_DUMP:" 前缀，解析函数按 pwd:page:req 处理） */
-    if (data_len >= 9 && memcmp(data, "LOG_DUMP:", 9) == 0) {
+    /* --- 1. 新版签名指令（App v1.3.0+） --- */
+    if (data_len >= 3 && memcmp(data, "V2:", 3) == 0) {
+        char cmd[32];
         char payload[320];
-        const int off = 9;
-        if (data_len - off >= (int)sizeof(payload)) return;
-        memcpy(payload, data + off, data_len - off);
-        payload[data_len - off] = '\0';
-        enqueue_cmd(CMD_DIAG_DUMP, "mqtt", payload);
-        return;
-    }
-    /* 远程诊断：保存飞书 webhook（入队前剥掉 "WEBHOOK:" 前缀；URL 放最后，允许含 ':'） */
-    if (data_len >= 8 && memcmp(data, "WEBHOOK:", 8) == 0) {
-        char payload[320];
-        const int off = 8;
-        if (data_len - off >= (int)sizeof(payload)) return;
-        memcpy(payload, data + off, data_len - off);
-        payload[data_len - off] = '\0';
-        enqueue_cmd(CMD_WEBHOOK_SET, "mqtt", payload);
-        return;
-    }
-    /* 远程诊断：飞书测试消息（入队前剥掉 "WEBHOOK_TEST:" 前缀） */
-    if (data_len >= 13 && memcmp(data, "WEBHOOK_TEST:", 13) == 0) {
-        char payload[160];
-        const int off = 13;
-        if (data_len - off >= (int)sizeof(payload)) return;
-        memcpy(payload, data + off, data_len - off);
-        payload[data_len - off] = '\0';
-        enqueue_cmd(CMD_WEBHOOK_TEST, "mqtt", payload);
-        return;
-    }
-
-    if (data_len == 2 && memcmp(data, "on", 2) == 0) {
-        /* on -> 开门 */
-    } else if (data_len == 3 && memcmp(data, "off", 3) == 0) {
-        /* off -> 也开门（保持原工程行为） */
-    } else if (data_len >= (int)strlen(FP_CMD_ENROLL) &&
-               memcmp(data, FP_CMD_ENROLL, strlen(FP_CMD_ENROLL)) == 0) {
-        /* 支持两种格式：FP_ENROLL（不命名）或 FP_ENROLL:名称 */
-        char payload[96];
-        const char *name = "";
-        int prefix_len = (int)strlen(FP_CMD_ENROLL);
-        if (data_len > prefix_len) {
-            if (data[prefix_len] != ':') {
-                ESP_LOGW(TAG, "FP_ENROLL 格式错误（应为 FP_ENROLL:名称）");
-                return;
-            }
-            int name_len = data_len - prefix_len - 1;
-            if (name_len <= 0 || name_len > FP_NAME_MAX_BYTES) {
-                ESP_LOGW(TAG, "指纹名称长度非法：%d 字节", name_len);
-                return;
-            }
-            /*
-             * 必须自己补 '\0'：MQTT 回调给的 data 只保证 data_len 字节有效，
-             * 不保证结尾有终止符。之前直接把 data+prefix_len+1 传给 strncpy，
-             * 会一直读到缓冲区外，指纹名字可能变成乱码。
-             */
-            memcpy(payload, data + prefix_len + 1, (size_t)name_len);
-            payload[name_len] = '\0';
-            name = payload;
-        }
-        enqueue_cmd(CMD_FP_ENROLL, "mqtt", name);
-        return;
-    } else if (data_len == (int)strlen(FP_CMD_LIST_STR) &&
-               memcmp(data, FP_CMD_LIST_STR, data_len) == 0) {
-        /* FP_LIST：上报所有指纹（编号 + 名称） */
-        enqueue_cmd(CMD_FP_LIST, "mqtt", NULL);
-        return;
-    } else if (data_len > (int)strlen(FP_CMD_DEL_PREFIX) &&
-               memcmp(data, FP_CMD_DEL_PREFIX, strlen(FP_CMD_DEL_PREFIX)) == 0) {
-        /* FP_DEL:编号：删除指定指纹 */
-        int prefix_len = (int)strlen(FP_CMD_DEL_PREFIX);
-        int num_len = data_len - prefix_len;
-        char page_buf[8];
-        if (num_len <= 0 || num_len >= (int)sizeof(page_buf)) {
+        if (!cmd_auth_verify_v2(data, data_len, cmd, sizeof(cmd),
+                                payload, sizeof(payload))) {
+            ESP_LOGW(TAG, "[安全] 签名无效或已重放的指令，已丢弃");
             return;
         }
-        for (int k = 0; k < num_len; k++) {
-            if (data[prefix_len + k] < '0' || data[prefix_len + k] > '9') {
-                ESP_LOGW(TAG, "FP_DEL 编号非法");
-                return;
-            }
-        }
-        memcpy(page_buf, data + prefix_len, num_len);
-        page_buf[num_len] = '\0';
-        enqueue_cmd(CMD_FP_DEL, "mqtt", page_buf);
-        return;
-    } else if (data_len == (int)strlen(FP_CMD_CLEAR) &&
-               memcmp(data, FP_CMD_CLEAR, data_len) == 0) {
-        /* 精确匹配 FP_CLEAR，投递清空指令 */
-        enqueue_cmd(CMD_FP_CLEAR, "mqtt", NULL);
-        return;
-    } else if (data_len == (int)strlen(FP_CMD_COUNT) &&
-               memcmp(data, FP_CMD_COUNT, data_len) == 0) {
-        /* 精确匹配 FP_COUNT，投递查询指令 */
-        enqueue_cmd(CMD_FP_COUNT, "mqtt", NULL);
-        return;
-    } else if (data_len == (int)strlen(APP_INFO_CMD) &&
-               memcmp(data, APP_INFO_CMD, data_len) == 0) {
-        /* APP_INFO：上报固件版本、硬件号（MAC）、芯片型号、指纹数量 */
-        enqueue_cmd(CMD_DEV_INFO, "mqtt", NULL);
-        return;
-    } else if (data_len == (int)strlen(OTA_CMD_START) &&
-               memcmp(data, OTA_CMD_START, data_len) == 0) {
-        /* 精确匹配 OTA_START，投递升级指令 */
-        enqueue_cmd(CMD_OTA_START, "mqtt", NULL);
-        return;
-    } else {
-        ESP_LOGW(TAG, "unknown payload: %.*s", data_len, data);
+        ESP_LOGI(TAG, "[云] 收到签名指令：%s（data=%d 字节）", cmd, (int)strlen(payload));
+        dispatch_command(cmd, payload, true);
         return;
     }
 
-    /* on / off 都按“开一次门”处理，保持与 App 开关型设备一致 */
-    if (!enqueue_trigger("mqtt")) {
-        ESP_LOGW(TAG, "busy, MQTT command dropped");
+    /* --- 2. 旧版明文指令：默认只允许带密码校验的指令，开门/指纹写入/OTA 一律拒绝 --- */
+#if APP_ALLOW_LEGACY_CMDS
+    const char *colon = memchr(data, ':', (size_t)data_len);
+    int cmd_len = colon ? (int)(colon - data) : data_len;
+    if (cmd_len <= 0 || cmd_len > 24) {
+        ESP_LOGW(TAG, "[安全] 旧版指令格式非法，已丢弃");
+        return;
     }
+    char lcmd[25];
+    memcpy(lcmd, data, (size_t)cmd_len);
+    lcmd[cmd_len] = '\0';
+    char ldata[320];
+    int dlen = colon ? data_len - cmd_len - 1 : 0;
+    if (dlen >= (int)sizeof(ldata)) {
+        ESP_LOGW(TAG, "[安全] 旧版指令过长，已丢弃");
+        return;
+    }
+    if (colon && dlen > 0) {
+        memcpy(ldata, colon + 1, (size_t)dlen);
+    }
+    ldata[dlen] = '\0';
+    /* on/off 已被下方白名单排除（不会进入分发），旧版明文无法再开门 */
+    dispatch_command(lcmd, ldata, false);
+#else
+    ESP_LOGW(TAG, "[安全] 未签名指令已丢弃（APP_ALLOW_LEGACY_CMDS=0）");
+#endif
 }
 
 /* ------------------------------------------------------------------ */
 /* 初始化                                                              */
 /* ------------------------------------------------------------------ */
 
-/* 上线/重连监控：WiFi 一连上就报一次设备信息（App 活动流显示“设备在线”）。
-   用边沿检测，只有离线→在线的瞬间才发，不会刷屏。 */
+/*
+ * 上线/心跳监控：
+ *  1. MQTT 连上（含断线重连）时上报一次完整设备信息，App 活动流显示“设备在线”；
+ *  2. 之后每 APP_HEARTBEAT_INTERVAL_S 秒发一条轻量 HB，App 据此显示在线/离线；
+ *  3. OTA 新固件首次启动做健康确认：联网成功即确认有效，否则超时自动回滚。
+ */
 static void online_monitor_task(void *arg)
 {
-    bool was_online = false;
+    bool was_mqtt = false;
+    bool boot_checked = false;
+    TickType_t boot_ticks = xTaskGetTickCount();
+    TickType_t last_hb = 0;
+
     while (1) {
-        bool online = wifi_service_is_connected();
-        if (online && !was_online) {
-            /* WiFi 起来后还要等 MQTT 真正连上，否则刚上线时发的消息会丢；
-               最多等 10 秒，连不上就等下一轮 */
-            for (int i = 0; i < 20 && !bemfa_mqtt_is_connected(); i++) {
-                vTaskDelay(pdMS_TO_TICKS(500));
-            }
-            if (bemfa_mqtt_is_connected()) {
-                enqueue_cmd(CMD_DEV_INFO, "boot", NULL);
+        bool wifi = wifi_service_is_connected();
+        bool mqtt = wifi && bemfa_mqtt_is_connected();
+
+        /* OTA 防变砖健康检查 */
+        if (!boot_checked) {
+            if (!ota_service_boot_is_pending_verify()) {
+                boot_checked = true;
+            } else if (wifi) {
+                ota_service_mark_running_valid();
+                boot_checked = true;
+            } else if ((TickType_t)(xTaskGetTickCount() - boot_ticks) >=
+                       pdMS_TO_TICKS(APP_OTA_HEALTH_TIMEOUT_S * 1000)) {
+                ESP_LOGE(TAG, "[OTA] 新固件启动后 %d 秒内未联网，自动回滚旧固件",
+                         APP_OTA_HEALTH_TIMEOUT_S);
+                ota_service_rollback_and_reboot();
+                boot_checked = true;   /* 回滚失败也不重复调用 */
             }
         }
-        was_online = online;
-        vTaskDelay(pdMS_TO_TICKS(5000));
+
+        if (mqtt && !was_mqtt) {
+            /* 刚上线/重连：先上报完整 INFO，随后再按心跳周期发 HB */
+            enqueue_admin(CMD_DEV_INFO, "boot", NULL);
+            last_hb = xTaskGetTickCount();
+        } else if (mqtt) {
+            TickType_t now = xTaskGetTickCount();
+            if ((TickType_t)(now - last_hb) >=
+                pdMS_TO_TICKS(APP_HEARTBEAT_INTERVAL_S * 1000)) {
+                last_hb = now;
+                publish_heartbeat();
+            }
+        } else {
+            last_hb = 0;
+        }
+        was_mqtt = mqtt;
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
@@ -1286,6 +1574,7 @@ esp_err_t app_servo_start(void)
 
     /* --- 1. 配置与驱动层：加载 NVS 参数，舵机初始化并归位 --- */
     config_load();
+    cmd_auth_init();
     ESP_ERROR_CHECK(servo_driver_init(APP_SERVO_GPIO));
     ESP_ERROR_CHECK(servo_driver_set_angle(APP_ANGLE_IDLE));
 
@@ -1326,14 +1615,19 @@ esp_err_t app_servo_start(void)
                  esp_err_to_name(fp_ret));
     }
 
-    /* --- 3. 应用层内部：队列 + 动作任务 + 指纹扫描任务 --- */
-    s_cmd_queue = xQueueCreate(8, sizeof(servo_cmd_t));
-    if (!s_cmd_queue) {
+    /* --- 3. 应用层内部：三条队列 + 开门/快速指令/慢指令/指纹扫描任务 --- */
+    s_door_queue = xQueueCreate(2, sizeof(servo_cmd_t));
+    s_cmd_queue = xQueueCreate(4, sizeof(servo_cmd_t));
+    s_admin_queue = xQueueCreate(4, sizeof(servo_cmd_t));
+    if (!s_door_queue || !s_cmd_queue || !s_admin_queue) {
         /* 队列创建失败一般就是内存不足 */
         return ESP_ERR_NO_MEM;
     }
-    /* 动作任务优先级 5，扫描任务 4；动作任务栈 8KB（诊断日志页 JSON 较大） */
-    if (!xTaskCreate(servo_action_task, "servo_action", 10240, NULL, 5, NULL) ||
+    /* 优先级：开门/快速指令/慢指令 5，扫描 4，监控 1；
+       慢指令任务 10KB 栈（HTTPS 诊断请求 + 4KB 指纹列表 JSON 比较大） */
+    if (!xTaskCreate(door_task, "door_task", 4096, NULL, 5, NULL) ||
+        !xTaskCreate(servo_action_task, "servo_action", 4096, NULL, 5, NULL) ||
+        !xTaskCreate(admin_task, "admin_task", 10240, NULL, 5, NULL) ||
         !xTaskCreate(fp_scan_task, "fp_scan", 4096, NULL, 4, NULL) ||
         !xTaskCreate(online_monitor_task, "online_mon", 3072, NULL, 1, NULL)) {
         /* 任务没建起来，后面 Wi-Fi/MQTT 反而是“活着但不工作”，不如直接报错重启 */
@@ -1341,10 +1635,13 @@ esp_err_t app_servo_start(void)
         return ESP_ERR_NO_MEM;
     }
 
-    /* --- 4. 服务层：Wi-Fi（阻塞等连接成功） --- */
+    /* --- 4. 服务层：Wi-Fi（最多等 15 秒，连不上先继续启动，后台自动退避重连） --- */
     ESP_ERROR_CHECK(wifi_service_init(APP_WIFI_SSID, APP_WIFI_PASSWORD));
-    /* -1 表示无限等待；连不上会一直卡在这里 */
-    ESP_ERROR_CHECK(wifi_service_wait_connected(-1));
+    esp_err_t wifi_ret = wifi_service_wait_connected(15000);
+    if (wifi_ret != ESP_OK) {
+        /* 不阻塞启动：指纹本地开门不依赖网络，MQTT/OTA 等联网后由服务自动恢复 */
+        ESP_LOGW(TAG, "[网络] 15 秒内未连上 Wi-Fi，先离线运行；后台继续重连");
+    }
 
     /* --- 5. 服务层：OTA --- */
     ESP_ERROR_CHECK(ota_service_init(APP_BEMFA_TOPIC_OTA_REPORT));

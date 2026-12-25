@@ -24,6 +24,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "mbedtls/sha256.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdio.h>
@@ -32,10 +33,23 @@
 #include <strings.h>
 
 #define OTA_HTTP_TIMEOUT_S 120
+#define OTA_REQ_MAX_LEN    40
+/* 备用下载源：jsDelivr 对 @release 标签的解析结果会长期缓存，purge 失败时
+   主源仍会返回旧 bin（HTTP 200 但版本号没变）。raw 直连不吃 CDN 缓存。
+   放在本文件而不是 app_config.h：组件默认看不到 main/ 目录下的头文件。 */
+#define OTA_FIRMWARE_URL_FALLBACK \
+    "https://raw.githubusercontent.com/3393931673/smart-door/release/firmware.bin"
 
 static const char *TAG = "ota_svc";
 static char       *s_report_topic = NULL;
 static volatile bool s_ota_active = false;
+
+/* OTA 升级任务参数（由 start_upgrade 分配，任务结束时释放） */
+typedef struct {
+    char *url;
+    char  sha256[65];
+    char  req[OTA_REQ_MAX_LEN + 1];
+} ota_task_args_t;
 
 /* OTA 升级过程中的上下文 */
 typedef struct {
@@ -45,7 +59,52 @@ typedef struct {
     uint32_t               last_log;
     int                    total_size;
     bool                   ota_started;
+    bool                   sha_active;
+    mbedtls_sha256_context sha_ctx;
+    char                   expected_sha[65];
+    char                   req[OTA_REQ_MAX_LEN + 1];
 } ota_ctx_t;
+
+static bool is_hex64(const char *s)
+{
+    if (!s || strlen(s) != 64) return false;
+    for (int i = 0; i < 64; i++) {
+        char c = s[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* 清空并重新开始计算 SHA-256（重试备用下载源时也要重置） */
+static void sha_reset(ota_ctx_t *ctx)
+{
+    if (ctx->sha_active) {
+        mbedtls_sha256_free(&ctx->sha_ctx);
+        ctx->sha_active = false;
+    }
+    mbedtls_sha256_init(&ctx->sha_ctx);
+    mbedtls_sha256_starts(&ctx->sha_ctx, 0);
+    ctx->sha_active = true;
+}
+
+/* 计算最终摘要并与发布清单里的 SHA-256 比较 */
+static bool sha_verify(ota_ctx_t *ctx)
+{
+    if (!ctx->sha_active) return false;
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&ctx->sha_ctx, digest);
+    mbedtls_sha256_free(&ctx->sha_ctx);
+    ctx->sha_active = false;
+
+    char got[65];
+    for (int i = 0; i < 32; i++) {
+        snprintf(got + i * 2, 3, "%02x", digest[i]);
+    }
+    got[64] = '\0';
+    ESP_LOGI(TAG, "sha256=%s", got);
+    return strcasecmp(got, ctx->expected_sha) == 0;
+}
 
 /**
  * HTTP 事件回调：
@@ -72,6 +131,11 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
         if (esp_ota_write(ctx->handle, evt->data, evt->data_len) != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_write failed");
             return ESP_FAIL;
+        }
+        if (ctx->sha_active) {
+            mbedtls_sha256_update(&ctx->sha_ctx,
+                                  (const unsigned char *)evt->data,
+                                  (size_t)evt->data_len);
         }
         ctx->written += (uint32_t)evt->data_len;
         /* 每累计 10KB 打印一次进度，避免刷屏 */
@@ -112,13 +176,18 @@ static void ota_report(const char *json)
  */
 static void ota_task(void *arg)
 {
-    char *firmware_url = (char *)arg;
+    ota_task_args_t *args = (ota_task_args_t *)arg;
+    char *firmware_url = args->url;
     ota_ctx_t ctx = { 0 };
     esp_err_t ret = ESP_OK;
-    char report[128];
+    char report[220];
+    const char *fail_code = NULL;
+
+    strlcpy(ctx.req, args->req, sizeof(ctx.req));
+    strlcpy(ctx.expected_sha, args->sha256, sizeof(ctx.expected_sha));
 
     ESP_LOGI(TAG, "=== OTA upgrade started ===");
-    ESP_LOGI(TAG, "firmware URL: %s", firmware_url);
+    ESP_LOGI(TAG, "firmware URL: %s, expect sha256=%s", firmware_url, ctx.expected_sha);
 
     /* 1. 选择下一个 OTA 分区 */
     ctx.partition = esp_ota_get_next_update_partition(NULL);
@@ -141,33 +210,62 @@ static void ota_task(void *arg)
         goto done;
     }
     ctx.ota_started = true;
+    sha_reset(&ctx);   /* 开始计算固件 SHA-256 */
 
-    /* 3. 下载固件（支持 http 和 https；https 用内置根证书包校验） */
-    esp_http_client_config_t http_cfg = {
-        .url           = firmware_url,
-        .timeout_ms    = OTA_HTTP_TIMEOUT_S * 1000,
-        .event_handler = http_event_handler,
-        .user_data     = &ctx,
-        /* https 时用 ESP-IDF 内置的 Mozilla 根证书包验证服务器证书 */
-        .crt_bundle_attach      = esp_crt_bundle_attach,
-        /* 允许 3 次重定向（例如 http -> https） */
-        .max_redirection_count  = 3,
-    };
+    /* 3. 下载固件（支持 http 和 https；https 用内置根证书包校验）。
+       主源 jsDelivr 失败（网络/非 200）时回退 raw.githubusercontent，
+       避免 CDN 标签解析缓存导致设备始终下到旧包。 */
+    const char *mirrors[2] = { firmware_url, OTA_FIRMWARE_URL_FALLBACK };
+    int status = 0;
+    for (int i = 0; i < 2; i++) {
+        ESP_LOGI(TAG, "download source %d: %s", i + 1, mirrors[i]);
 
-    esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
-    if (!client) {
-        DIAG_E(DIAG_MOD_OTA, ESP_FAIL, "HTTP client init failed");
-        ESP_LOGE(TAG, "HTTP client init failed");
-        ret = ESP_FAIL;
-        goto done;
+        esp_http_client_config_t http_cfg = {
+            .url           = mirrors[i],
+            .timeout_ms    = OTA_HTTP_TIMEOUT_S * 1000,
+            .event_handler = http_event_handler,
+            .user_data     = &ctx,
+            /* https 时用 ESP-IDF 内置的 Mozilla 根证书包验证服务器证书 */
+            .crt_bundle_attach      = esp_crt_bundle_attach,
+            /* 允许 3 次重定向（例如 http -> https） */
+            .max_redirection_count  = 3,
+        };
+
+        esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
+        if (!client) {
+            DIAG_E(DIAG_MOD_OTA, ESP_FAIL, "HTTP client init failed");
+            ESP_LOGE(TAG, "HTTP client init failed");
+            ret = ESP_FAIL;
+            goto done;
+        }
+
+        ret = esp_http_client_perform(client);
+        status = esp_http_client_get_status_code(client);
+        esp_http_client_cleanup(client);
+
+        if (ret == ESP_OK && status == 200) break;
+
+        /* 本次源失败：丢弃已写入的半包，换下一个源从头发起 */
+        ESP_LOGW(TAG, "source %d failed (%s / HTTP %d)", i + 1,
+                 esp_err_to_name(ret), status);
+        if (i == 0) {
+            esp_ota_abort(ctx.handle);
+            ctx.ota_started = false;
+            ctx.written     = 0;
+            ret = esp_ota_begin(ctx.partition, OTA_SIZE_UNKNOWN, &ctx.handle);
+            if (ret != ESP_OK) {
+                DIAG_E(DIAG_MOD_OTA, ret, "esp_ota_begin retry failed: %s",
+                       esp_err_to_name(ret));
+                ESP_LOGE(TAG, "esp_ota_begin retry failed: %s", esp_err_to_name(ret));
+                goto done;
+            }
+            ctx.ota_started = true;
+            sha_reset(&ctx);   /* 重试下载源，哈希也要从头算 */
+        }
     }
 
-    ret = esp_http_client_perform(client);
-    int status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-
     if (ret != ESP_OK) {
-        /* 网络错误/超时：下载过程中断 */
+        /* 网络错误/超时：所有源都失败，下载过程中断 */
         DIAG_E(DIAG_MOD_OTA, ret, "HTTP download failed: %s", esp_err_to_name(ret));
         ESP_LOGE(TAG, "HTTP download failed: %s", esp_err_to_name(ret));
         goto done;
@@ -181,6 +279,15 @@ static void ota_task(void *arg)
     }
 
     ESP_LOGI(TAG, "download complete, %lu bytes", (unsigned long)ctx.written);
+
+    /* 3.5 校验固件 SHA-256 与发布清单一致，防止下载到被篡改/损坏/旧缓存固件 */
+    if (!sha_verify(&ctx)) {
+        ret = ESP_ERR_INVALID_CRC;
+        fail_code = "SHA_MISMATCH";
+        DIAG_E(DIAG_MOD_OTA, ret, "OTA 固件 SHA-256 与发布清单不一致，拒绝写入");
+        ESP_LOGE(TAG, "firmware sha256 mismatch, refuse to boot it");
+        goto done;
+    }
 
     /* 4. 结束 OTA 写入（会校验镜像） */
     ret = esp_ota_end(ctx.handle);
@@ -203,26 +310,40 @@ static void ota_task(void *arg)
     DIAG_I(DIAG_MOD_OTA, 0, "OTA 升级成功，%lu 字节",
            (unsigned long)ctx.written);
     ESP_LOGI(TAG, "=== OTA upgrade success, rebooting ===");
-    snprintf(report, sizeof(report),
-             "{\"cmd\":\"OTA_SUCCESS\",\"size\":%lu}",
-             (unsigned long)ctx.written);
+    if (ctx.req[0]) {
+        snprintf(report, sizeof(report),
+                 "{\"cmd\":\"OTA_SUCCESS\",\"size\":%lu,\"req\":\"%s\"}",
+                 (unsigned long)ctx.written, ctx.req);
+    } else {
+        snprintf(report, sizeof(report),
+                 "{\"cmd\":\"OTA_SUCCESS\",\"size\":%lu}",
+                 (unsigned long)ctx.written);
+    }
     ota_report(report);
 
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
 
 done:
+    if (ctx.sha_active) {
+        mbedtls_sha256_free(&ctx.sha_ctx);
+        ctx.sha_active = false;
+    }
     /* 只有真正处于写入中才需要 abort；成功后 handle 已被 end 消费 */
     if (ctx.ota_started) {
         esp_ota_abort(ctx.handle);
     }
     snprintf(report, sizeof(report),
-             "{\"cmd\":\"OTA_FAIL\",\"error\":\"%s\"}", esp_err_to_name(ret));
+             "{\"cmd\":\"OTA_FAIL\",\"error\":\"%s\",\"req\":\"%s\"}",
+             fail_code ? fail_code : esp_err_to_name(ret), ctx.req);
     ota_report(report);
 
-    ESP_LOGW(TAG, "OTA stopped: %s", esp_err_to_name(ret));
+    ESP_LOGW(TAG, "OTA stopped: %s (%s)",
+             fail_code ? fail_code : esp_err_to_name(ret),
+             esp_err_to_name(ret));
     s_ota_active = false;
-    free(firmware_url);
+    free(args->url);
+    free(args);
     vTaskDelete(NULL);
 }
 
@@ -242,9 +363,11 @@ esp_err_t ota_service_init(const char *report_topic)
     return ESP_OK;
 }
 
-esp_err_t ota_service_start_upgrade(const char *firmware_url)
+esp_err_t ota_service_start_upgrade(const char *firmware_url,
+                                    const char *expected_sha256,
+                                    const char *req_id)
 {
-    if (!firmware_url) {
+    if (!firmware_url || !is_hex64(expected_sha256)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_ota_active) {
@@ -258,18 +381,36 @@ esp_err_t ota_service_start_upgrade(const char *firmware_url)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* 复制 URL 交给新任务，任务结束时自行 free */
-    char *url_copy = strdup(firmware_url);
-    if (!url_copy) {
+    /* 参数打包交给新任务，任务结束时自行 free */
+    ota_task_args_t *args = (ota_task_args_t *)calloc(1, sizeof(*args));
+    if (!args) {
         return ESP_ERR_NO_MEM;
+    }
+    args->url = strdup(firmware_url);
+    if (!args->url) {
+        free(args);
+        return ESP_ERR_NO_MEM;
+    }
+    strlcpy(args->sha256, expected_sha256, sizeof(args->sha256));
+    if (req_id) {
+        /* 请求号只允许字母数字和 _-，避免破坏上报 JSON */
+        size_t n = 0;
+        for (const char *p = req_id; *p && n < OTA_REQ_MAX_LEN; p++) {
+            char c = *p;
+            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                      (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+            if (ok) args->req[n++] = c;
+        }
+        args->req[n] = '\0';
     }
 
     s_ota_active = true;
     /* 升级是耗时流程（HTTPS 握手较吃栈），单独起 10240 字节栈的任务执行 */
-    if (xTaskCreate(ota_task, "ota_task", 10240, url_copy, 5, NULL) != pdPASS) {
+    if (xTaskCreate(ota_task, "ota_task", 10240, args, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "failed to create OTA task");
         s_ota_active = false;
-        free(url_copy);
+        free(args->url);
+        free(args);
         return ESP_ERR_NO_MEM;
     }
 
@@ -284,4 +425,39 @@ bool ota_service_is_ota_partition(void)
         return false;
     }
     return (strncmp(running->label, "ota_", 4) == 0);
+}
+
+bool ota_service_boot_is_pending_verify(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) {
+        return false;
+    }
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(running, &state) != ESP_OK) {
+        return false;
+    }
+    return (state == ESP_OTA_IMG_PENDING_VERIFY);
+}
+
+void ota_service_mark_running_valid(void)
+{
+    if (!ota_service_boot_is_pending_verify()) {
+        return;
+    }
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "[OTA] 新固件已联网运行正常，确认有效（取消自动回滚）");
+    } else {
+        ESP_LOGW(TAG, "mark app valid failed: %s", esp_err_to_name(err));
+    }
+}
+
+void ota_service_rollback_and_reboot(void)
+{
+    ESP_LOGE(TAG, "[OTA] 新固件启动后未通过健康检查，回滚到旧固件并重启");
+    /* 该 API 无论成功都会重启；失败返回时再手动重启 */
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_restart();
 }

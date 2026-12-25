@@ -25,7 +25,7 @@
 #include <string.h>
 
 #ifndef APP_DIAG_FW_VERSION
-#define APP_DIAG_FW_VERSION "V3.8.11"
+#define APP_DIAG_FW_VERSION "V3.9.0"
 #endif
 #ifndef APP_BEMFA_TOPIC_LOG
 #define APP_BEMFA_TOPIC_LOG "servo004"
@@ -35,6 +35,8 @@ static const char *TAG = "diag_up";
 static QueueHandle_t s_queue = NULL;
 static TaskHandle_t  s_task = NULL;
 static uint32_t      s_last_feishu_ms = 0;
+/* 诊断模式截止时刻（0 = 未进入诊断模式，日志只进内存，不发巴法云） */
+static uint32_t      s_session_deadline_ms = 0;
 
 static const char *module_name(uint8_t m)
 {
@@ -129,7 +131,8 @@ static bool feishu_send(const char *text)
 
 static void publish_record(const diag_rec_t *rec)
 {
-    if (!rec || !wifi_service_is_connected()) {
+    /* 诊断模式没开就不往外发：日志照常进内存环形缓冲，需要时再拉 */
+    if (!rec || !wifi_service_is_connected() || !diag_session_active()) {
         return;
     }
 
@@ -215,6 +218,30 @@ void diag_upload_notify(const diag_rec_t *rec)
 {
     if (!s_queue || !rec) return;
     (void)xQueueSend(s_queue, rec, 0);
+}
+
+bool diag_session_active(void)
+{
+    if (s_session_deadline_ms == 0) {
+        return false;
+    }
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    return (int32_t)(s_session_deadline_ms - now) > 0;
+}
+
+void diag_session_open(uint32_t seconds)
+{
+    if (seconds == 0) {
+        diag_session_close();
+        return;
+    }
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    s_session_deadline_ms = now + seconds * 1000u;
+}
+
+void diag_session_close(void)
+{
+    s_session_deadline_ms = 0;
 }
 
 esp_err_t diag_upload_start(void)

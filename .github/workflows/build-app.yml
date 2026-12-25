@@ -59,9 +59,20 @@ jobs:
       # 关键：assets/ 被 .gitignore 忽略，仓库里没有网页资源。
       # 必须在 CI 里跑 cap sync，把 door_app/ 的网页复制进 android/.../assets/public/，
       # 否则 apk 里没有 index.html → WebView 加载 https://localhost 被拒（ERR_CONNECTION_REFUSED）。
-      - name: 同步 Web 资源到 Android 工程
+      # 同时把指令签名主密钥注入到构建用的 door_app/index.html（不提交回仓库）。
+      - name: 注入指令签名密钥并同步 Web 资源到 Android 工程
         working-directory: app
         run: |
+          CMD_KEY="${{ secrets.CMD_MASTER_KEY }}"
+          if [ -z "$CMD_KEY" ]; then
+            CMD_KEY="9f2c4e7a1b3d5f6081a2b3c4d5e6f7089a0b1c2d3e4f5061728394a5b6c7d8e9"
+            echo "::warning::未配置 Secret CMD_MASTER_KEY，App 使用公开默认密钥；量产前请配置"
+          fi
+          echo "$CMD_KEY" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "::error::CMD_MASTER_KEY 必须是 64 位十六进制字符串"; exit 1; }
+          sed -i "s|__CMD_MASTER_KEY__|$CMD_KEY|" ../door_app/index.html
+          grep -q "const CMD_MASTER_KEY_BUILT = '$CMD_KEY';" ../door_app/index.html || {
+            echo "::error::指令签名密钥注入失败（请检查 door_app/index.html 中的占位符）"; exit 1;
+          }
           npx cap sync android
           test -s android/app/src/main/assets/public/index.html || {
             echo "::error::cap sync 未生成 assets/public/index.html，apk 将没有网页"; exit 1;
@@ -69,6 +80,10 @@ jobs:
           grep -q "const APP_VERSION = '${{ steps.ver.outputs.version }}'" \
             android/app/src/main/assets/public/index.html || {
             echo "::error::打包进 APK 的网页版本号不是 ${{ steps.ver.outputs.version }}"; exit 1;
+          }
+          grep -q "const CMD_MASTER_KEY_BUILT = '$CMD_KEY';" \
+            android/app/src/main/assets/public/index.html || {
+            echo "::error::打包进 APK 的网页未带指令签名密钥"; exit 1;
           }
           echo "assets/public 已生成："
           ls -la android/app/src/main/assets/public/
@@ -198,3 +213,26 @@ jobs:
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true
             echo
           done
+
+      # purge 是否生效必须校验：jsDelivr 可能一直返回旧清单，以前用 || true 会静默吞掉
+      - name: 校验 CDN 已刷新
+        run: |
+          REPO="${{ github.repository }}"
+          EXPECT="${{ steps.ver.outputs.version }}"
+          BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
+          for i in 1 2 3 4 5 6; do
+            VER=$(curl -sS -m 20 "$BASE/app_version.json?t=$(date +%s%N)" \
+              | python3 -c "import sys,json;print(json.load(sys.stdin)['version'])" 2>/dev/null || true)
+            HTTP=$(curl -sS -m 20 -o /dev/null -w "%{http_code}" "$BASE/smartdoor-latest.apk?t=$(date +%s%N)")
+            echo "第 $i 次：CDN app_version.json -> ${VER:-<空>}（期望 $EXPECT），apk HTTP $HTTP"
+            if [ "$VER" = "$EXPECT" ] && [ "$HTTP" = "200" ]; then
+              echo "CDN 已刷新"
+              exit 0
+            fi
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" >/dev/null 2>&1 || true
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/app_version.json" >/dev/null 2>&1 || true
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/smartdoor-latest.apk" >/dev/null 2>&1 || true
+            sleep 10
+          done
+          echo "::error::jsDelivr 仍返回旧 app_version.json，其他手机收不到新版本提示"
+          exit 1

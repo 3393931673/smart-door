@@ -15,16 +15,45 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include <string.h>
 
 #define WIFI_CONNECTED_BIT BIT0   /* 拿到 IP 时置位 */
+/* 断线重连退避：2s 起步，指数增长，最长 60s，避免信号差时频繁重连耗电/刷日志 */
+#define WIFI_RETRY_MIN_MS  2000
+#define WIFI_RETRY_MAX_MS  60000
 
 static const char *TAG = "wifi_svc";
 static EventGroupHandle_t s_events = NULL;
 static volatile bool      s_connected = false;
+static esp_timer_handle_t s_retry_timer = NULL;
+static uint32_t           s_retry_delay_ms = WIFI_RETRY_MIN_MS;
+
+/* 定时器回调：等待退避时间后再发起重连，避免在事件回调里直接阻塞 */
+static void wifi_retry_cb(void *arg)
+{
+    if (!s_connected) {
+        esp_wifi_connect();
+    }
+}
+
+static void wifi_schedule_reconnect(void)
+{
+    if (!s_retry_timer) {
+        esp_wifi_connect();
+        return;
+    }
+    esp_timer_stop(s_retry_timer);
+    uint32_t delay_ms = s_retry_delay_ms;
+    uint32_t next = s_retry_delay_ms * 2;
+    if (next > WIFI_RETRY_MAX_MS) next = WIFI_RETRY_MAX_MS;
+    s_retry_delay_ms = next;
+    esp_timer_start_once(s_retry_timer, (uint64_t)delay_ms * 1000);
+    ESP_LOGI(TAG, "%lu ms 后自动重连", (unsigned long)delay_ms);
+}
 
 /**
  * 统一事件回调：
@@ -39,15 +68,19 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         /* 驱动启动完成，主动发起一次连接 */
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        /* 掉线：清除标志并立即重连；reason 会被 diag_log 的 esp_log 钩子收进诊断日志 */
+        /* 掉线：清除标志并按退避间隔重连；reason 会被 diag_log 的 esp_log 钩子收进诊断日志 */
         s_connected = false;
         wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
-        ESP_LOGW(TAG, "disconnected, reason=%d, reconnecting...",
+        ESP_LOGW(TAG, "disconnected, reason=%d, will reconnect",
                  d ? d->reason : -1);
-        esp_wifi_connect();
+        wifi_schedule_reconnect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         /* 拿到 IP 才算真正连上，唤醒等待者 */
         s_connected = true;
+        s_retry_delay_ms = WIFI_RETRY_MIN_MS;
+        if (s_retry_timer) {
+            esp_timer_stop(s_retry_timer);
+        }
         ESP_LOGI(TAG, "[网络] Wi-Fi 已连接并获取到 IP");
         if (s_events) {
             xEventGroupSetBits(s_events, WIFI_CONNECTED_BIT);
@@ -77,6 +110,20 @@ esp_err_t wifi_service_init(const char *ssid, const char *password)
         WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL));
+
+    /* 重连退避定时器（单次触发用） */
+    if (!s_retry_timer) {
+        esp_timer_create_args_t timer_args = {
+            .callback = wifi_retry_cb,
+            .arg      = NULL,
+            .name     = "wifi_retry",
+        };
+        esp_err_t ter = esp_timer_create(&timer_args, &s_retry_timer);
+        if (ter != ESP_OK) {
+            ESP_LOGW(TAG, "create retry timer failed: %s", esp_err_to_name(ter));
+            s_retry_timer = NULL;
+        }
+    }
 
     /* 拷贝 SSID/密码到 Wi-Fi 配置结构（保留末尾 '\0'，故 -1） */
     wifi_config_t wc = { 0 };

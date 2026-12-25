@@ -72,6 +72,12 @@ esp_err_t diag_upload_start(void);
 /* 生成一页日志 JSON；req 由 App 传入，用于匹配本次回复。 */
 esp_err_t diag_dump_page(uint16_t page, const char *req, char *out, size_t cap);
 
+/* 诊断模式：默认关闭，平时不往 servo004 推任何日志。
+   只有 App 来拉日志（diag_dump_page）或显式开启后，才在窗口内实时推送。 */
+void diag_session_open(uint32_t seconds);
+void diag_session_close(void);
+bool diag_session_active(void);
+
 /* 保存/读取飞书 webhook（只存 NVS，不记录明文）。 */
 esp_err_t diag_set_webhook(const char *url);
 bool diag_webhook_configured(void);

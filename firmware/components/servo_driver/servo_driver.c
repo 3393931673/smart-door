@@ -13,6 +13,8 @@
 #include "servo_driver.h"
 #include "driver/ledc.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -32,6 +34,7 @@
 
 static const char *TAG = "servo_drv";
 static bool s_inited = false;
+static int  s_current_angle = 0;   /* 当前输出角度，平滑转动时作为起点 */
 
 /**
  * 脉宽(us) -> LEDC 占空比计数值
@@ -91,8 +94,30 @@ esp_err_t servo_driver_init(int gpio_num)
     }
 
     s_inited = true;
+    s_current_angle = 0;
     ESP_LOGI(TAG, "initialized on GPIO%d", gpio_num);
     return ESP_OK;
+}
+
+/* 只写 PWM，不打印日志，供平滑转动循环复用 */
+static esp_err_t write_angle(int angle)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (angle < 0)               angle = 0;
+    if (angle > SERVO_MAX_ANGLE) angle = SERVO_MAX_ANGLE;
+
+    uint32_t pulse = SERVO_MIN_PULSE_US +
+                     (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US) * angle / SERVO_MAX_ANGLE;
+    esp_err_t ret = ledc_set_duty(SERVO_LEDC_MODE, SERVO_LEDC_CHANNEL, pulse_to_duty(pulse));
+    if (ret == ESP_OK) {
+        ret = ledc_update_duty(SERVO_LEDC_MODE, SERVO_LEDC_CHANNEL);
+    }
+    if (ret == ESP_OK) {
+        s_current_angle = angle;
+    }
+    return ret;
 }
 
 esp_err_t servo_driver_set_angle(int angle)
@@ -106,19 +131,45 @@ esp_err_t servo_driver_set_angle(int angle)
     if (angle < 0)               angle = 0;
     if (angle > SERVO_MAX_ANGLE) angle = SERVO_MAX_ANGLE;
 
-    /* 角度 -> 脉宽线性映射 */
-    uint32_t pulse = SERVO_MIN_PULSE_US +
-                     (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US) * angle / SERVO_MAX_ANGLE;
-
-    /* 写入 duty 并立即生效 */
-    esp_err_t ret = ledc_set_duty(SERVO_LEDC_MODE, SERVO_LEDC_CHANNEL, pulse_to_duty(pulse));
-    if (ret != ESP_OK) return ret;
-    ret = ledc_update_duty(SERVO_LEDC_MODE, SERVO_LEDC_CHANNEL);
+    esp_err_t ret = write_angle(angle);
     if (ret == ESP_OK) {
         /* 更新成功才打印，方便对照串口确认角度是否生效 */
+        uint32_t pulse = SERVO_MIN_PULSE_US +
+                         (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US) * angle / SERVO_MAX_ANGLE;
         ESP_LOGI(TAG, "angle=%d, pulse=%luus", angle, (unsigned long)pulse);
     }
     return ret;
+}
+
+esp_err_t servo_driver_set_angle_smooth(int angle, int duration_ms)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (angle < 0)               angle = 0;
+    if (angle > SERVO_MAX_ANGLE) angle = SERVO_MAX_ANGLE;
+    if (duration_ms < 0)         duration_ms = 0;
+
+    int start = s_current_angle;
+    if (start == angle) {
+        return write_angle(angle);
+    }
+
+    /* 每 15ms 走一步，避免瞬间大电流把 ESP32 拉复位，也减小齿轮冲击声 */
+    const int step_ms = 15;
+    int steps = duration_ms / step_ms;
+    if (steps < 1) steps = 1;
+    for (int i = 1; i <= steps; i++) {
+        int a = start + (angle - start) * i / steps;
+        esp_err_t ret = write_angle(a);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+        vTaskDelay(pdMS_TO_TICKS(step_ms));
+    }
+    ESP_LOGI(TAG, "smooth angle=%d -> %d (%dms)",
+             start, angle, duration_ms);
+    return ESP_OK;
 }
 
 esp_err_t servo_driver_deinit(void)

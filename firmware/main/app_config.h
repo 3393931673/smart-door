@@ -61,6 +61,37 @@
 #endif
 #define APP_BEMFA_TOPIC       "servo002"
 
+/* ============ 指令签名（消费级安全加固） ============ */
+/*
+ * App 下发的所有敏感指令（开门/指纹/OTA/配置）都必须带 HMAC-SHA256 签名，
+ * 只订阅巴法云主题的陌生人无法再伪造开门指令。
+ * master key 由 GitHub Secrets 的 CMD_MASTER_KEY 注入，App 构建时注入同一个值；
+ * 下面的默认值仅用于本地调试，量产必须在 Secrets 里改成随机值。
+ * 签名密钥派生：device_key = HMAC-SHA256(master_key, APP_BEMFA_CLIENT_ID)
+ */
+#ifndef APP_CMD_MASTER_KEY
+#define APP_CMD_MASTER_KEY    "9f2c4e7a1b3d5f6081a2b3c4d5e6f7089a0b1c2d3e4f5061728394a5b6c7d8e9"
+#endif
+
+/*
+ * 兼容开关：1 = 仍接受旧版明文指令（仅限已带设置密码保护的 AUTH/CFG/PWD/诊断/查询；
+ * 旧版明文 on/off 开门、FP_ENROLL/FP_DEL/FP_CLEAR、OTA_START 一律拒绝）。
+ * 所有用户升级到 App v1.3.0 后，建议改成 0 彻底关闭旧协议。
+ */
+#ifndef APP_ALLOW_LEGACY_CMDS
+#define APP_ALLOW_LEGACY_CMDS 1
+#endif
+
+/* 设置密码连续输错 N 次后锁定 M 秒，防止暴力枚举 */
+#define APP_AUTH_MAX_FAILS        5
+#define APP_AUTH_LOCKOUT_S        60
+
+/* 设备心跳周期（秒）：App 顶部“在线/离线”状态依赖它，离线超过 2 个周期判离线 */
+#define APP_HEARTBEAT_INTERVAL_S  120
+
+/* OTA 新固件启动后，若 N 秒内仍连不上 Wi-Fi 则自动回滚旧固件（防升级变砖） */
+#define APP_OTA_HEALTH_TIMEOUT_S  180
+
 /* ============ 舵机 ============ */
 /* 舵机信号线 GPIO；注意避开 Flash(11~17) 与 USB(18/19) 引脚 */
 #define APP_SERVO_GPIO        4        /* ESP32-C3 舵机信号线 */
@@ -123,4 +154,4 @@
 #define APP_BEMFA_TOPIC_LOG       "servo004"
 /* 飞书自定义机器人 webhook 前缀（实际地址由 App 写入 NVS，不硬编码） */
 #define APP_DIAG_WEBHOOK_PREFIX   "https://open.feishu.cn/open-apis/bot/v2/hook/"
-#define APP_DIAG_FW_VERSION       "V3.8.11"
+#define APP_DIAG_FW_VERSION       "V3.9.0"

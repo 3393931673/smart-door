@@ -30,6 +30,14 @@ esp_err_t servo_driver_init(int gpio_num);
 esp_err_t servo_driver_set_angle(int angle);
 
 /**
+ * @brief 平滑转到指定角度（分步调整 PWM，减小瞬间电流冲击和齿轮冲击噪音）
+ * @param angle       目标角度（0~180），越界会被裁剪
+ * @param duration_ms 过渡时长（建议 300~600ms）
+ * @note 会阻塞调用任务直到转到位，只能在任务中调用，不能在 ISR / 定时器回调里调用。
+ */
+esp_err_t servo_driver_set_angle_smooth(int angle, int duration_ms);
+
+/**
  * @brief 停止 PWM 输出，释放通道
  */
 esp_err_t servo_driver_deinit(void);

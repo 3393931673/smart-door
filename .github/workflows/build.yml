@@ -36,11 +36,19 @@ jobs:
             echo "::error::缺少 Secrets：请在仓库 Settings → Secrets 配置 WIFI_SSID / WIFI_PASSWORD / BEMFA_CLIENT_ID"
             exit 1
           fi
+          # 指令签名主密钥：与 App 构建共用；未配置时回退到固件内的公开默认值（仅适合调试）
+          CMD_KEY="${{ secrets.CMD_MASTER_KEY }}"
+          if [ -z "$CMD_KEY" ]; then
+            CMD_KEY="9f2c4e7a1b3d5f6081a2b3c4d5e6f7089a0b1c2d3e4f5061728394a5b6c7d8e9"
+            echo "::warning::未配置 Secret CMD_MASTER_KEY，固件使用公开默认密钥；量产前请配置 64 位十六进制随机值"
+          fi
+          echo "$CMD_KEY" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "::error::CMD_MASTER_KEY 必须是 64 位十六进制字符串（openssl rand -hex 32）"; exit 1; }
           cat > firmware/main/app_secrets.h <<EOF
           #pragma once
           #define APP_WIFI_SSID         "${{ secrets.WIFI_SSID }}"
           #define APP_WIFI_PASSWORD     "${{ secrets.WIFI_PASSWORD }}"
           #define APP_BEMFA_CLIENT_ID   "${{ secrets.BEMFA_CLIENT_ID }}"
+          #define APP_CMD_MASTER_KEY    "$CMD_KEY"
           EOF
           echo "已生成 app_secrets.h（值已隐藏）"
 
@@ -70,13 +78,16 @@ jobs:
           MSG="${{ github.event.head_commit.message }}"
           [ -z "$MSG" ] && MSG="手动触发"
           # 用 python 生成 JSON：提交信息可能含换行/引号，直接拼字符串会产生非法 JSON，App 解析会失败
-          python3 - "$MSG" "${{ steps.ver.outputs.version }}" > version.json <<'PY'
+          # 固件 SHA-256 写入发布清单，设备 OTA 下载完会校验，防止文件损坏/缓存旧固件/被替换
+          FW_SHA=$(sha256sum firmware.bin | awk '{print $1}')
+          python3 - "$MSG" "${{ steps.ver.outputs.version }}" "$FW_SHA" > version.json <<'PY'
           import json, sys, datetime
           msg = (sys.argv[1] or "").strip()
           first = msg.splitlines()[0] if msg else "手动触发"
           doc = {
               "version": sys.argv[2],
               "file": "firmware.bin",
+              "sha256": sys.argv[3],
               "notes": "自动编译发布：" + first[:200],
               "release_date": datetime.date.today().isoformat(),
           }
@@ -171,3 +182,24 @@ jobs:
             echo
           done
           echo "release 标签已重建并指向最新 main"
+
+      # purge 是否生效必须校验：jsDelivr 可能一直返回旧文件，以前用 || true 会静默吞掉
+      - name: 校验 CDN 已刷新
+        run: |
+          REPO="${{ github.repository }}"
+          EXPECT="${{ steps.ver.outputs.version }}"
+          BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
+          for i in 1 2 3 4 5 6; do
+            VER=$(curl -sS -m 20 "$BASE/version.json?t=$(date +%s%N)" \
+              | python3 -c "import sys,json;print(json.load(sys.stdin)['version'])" 2>/dev/null || true)
+            echo "第 $i 次：CDN version.json -> ${VER:-<空>}（期望 $EXPECT）"
+            if [ "$VER" = "$EXPECT" ]; then
+              echo "CDN 已刷新"
+              exit 0
+            fi
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" >/dev/null 2>&1 || true
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/version.json" >/dev/null 2>&1 || true
+            sleep 10
+          done
+          echo "::error::jsDelivr 仍返回旧 version.json，设备会一直显示已是最新、升不上去"
+          exit 1

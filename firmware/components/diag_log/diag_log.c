@@ -395,6 +395,10 @@ esp_err_t diag_dump_page(uint16_t page, const char *req, char *out, size_t cap)
 {
     if (!out || cap < 64) return ESP_ERR_INVALID_ARG;
 
+    /* 有人来拉日志，说明用户正在诊断：开启 10 分钟实时日志窗口，
+       期间新产生的日志会推到 servo004；退出诊断或超时后自动停止。 */
+    diag_session_open(600);
+
     diag_rec_t recs[DIAG_RAM_MAX];
     size_t total = diag_log_snapshot(recs, DIAG_RAM_MAX);
     size_t pages = (total + DIAG_PAGE_SIZE - 1) / DIAG_PAGE_SIZE;

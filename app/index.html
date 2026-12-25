@@ -122,6 +122,8 @@
     content: ''; width: 7px; height: 7px; border-radius: 50%;
     background: #4ade80; box-shadow: 0 0 8px #4ade80; animation: feedPulse 1.8s infinite;
   }
+  .feed-live.offline { color: #94a3b8; }
+  .feed-live.offline::before { background: #64748b; box-shadow: none; animation: none; }
   @keyframes feedPulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .feed-list { margin-top: 8px; max-height: 300px; overflow-y: auto; }
   .feed-item {
@@ -164,7 +166,7 @@
   <div class="card feed-card">
     <div class="feed-head">
       <h2>设备动态</h2>
-      <span class="feed-live" id="feedLive">实时</span>
+      <span class="feed-live offline" id="feedLive">检测中…</span>
     </div>
     <div class="feed-list" id="feedList">
       <p class="feed-empty" id="feedEmpty">暂无动态，开门、按指纹或修改设置后会显示在这里</p>
@@ -255,15 +257,14 @@
     <input id="newPasswordInput" type="password" inputmode="numeric" autocomplete="new-password" placeholder="留空则不修改">
     <button class="save-btn secondary-btn" id="changePasswordBtn">修改密码</button>
   </div>
-  <div class="card">
-    <h2>最新固件</h2>
+  <details class="card" id="devOptions">
+    <summary>开发者选项（固件发布 / GitHub 上传）</summary>
+    <h2 style="margin-top:14px;">服务器最新固件</h2>
     <div class="info-row"><span>服务器最新固件</span><b id="otaFileVersion">--</b></div>
     <div class="info-row" style="border-bottom:none;"><span>发布日期</span><b id="otaFileDate">--</b></div>
     <p class="tip" id="otaFileTip" style="text-align:left;">固件由 GitHub 云端编译自动发布；在上方「固件升级」点「检查更新」即可让设备升级。</p>
-  </div>
-  <div class="card">
-    <h2>上传固件</h2>
-    <p class="sub" style="text-align:left;margin:0 0 4px;">本地编译好的 firmware.bin，从这里上传发布，设备即可升级。</p>
+    <h2 style="margin-top:18px;">上传固件</h2>
+    <p class="sub" style="text-align:left;margin:0 0 4px;">本地编译好的 firmware.bin，从这里上传发布，设备即可升级（自动计算 SHA-256 校验值）。</p>
     <label for="ghTokenInput">GitHub Token（仅存本机，不上传）</label>
     <input id="ghTokenInput" type="password" placeholder="ghp_xxxxxxxxxxxx" autocomplete="off">
     <label for="fwFileInput">固件文件</label>
@@ -271,12 +272,12 @@
       <input id="fwFileInput" type="file" accept=".bin,application/octet-stream">
       <span id="fwFileName">未选择文件</span>
     </div>
-    <label for="fwVerInput">版本号（例如 3.8.5）</label>
-    <input id="fwVerInput" type="text" placeholder="3.8.5" inputmode="decimal">
+    <label for="fwVerInput">版本号（例如 3.9.0）</label>
+    <input id="fwVerInput" type="text" placeholder="3.9.0" inputmode="decimal">
     <button class="save-btn" id="fwUploadBtn">上传发布</button>
     <div class="status" id="fwUploadStatus"></div>
     <p class="tip" style="text-align:left;">Token 只保存在这部手机。生成：GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token，勾选 <b>repo</b>。</p>
-  </div>
+  </details>
   <div class="status" id="configStatus"></div>
 </div>
 
@@ -345,6 +346,8 @@ let sessionPassword = '';
    只有服务器上同时存在 version.json 和 firmware.bin，且版本比设备新时，
    升级页才显示“立即升级”。 */
 const OTA_BASE_URL = 'https://cdn.jsdelivr.net/gh/3393931673/smart-door@release';
+/* raw.githubusercontent 不吃 jsDelivr 对标签的解析缓存，清单优先从这里取 */
+const OTA_RAW_BASE_URL = 'https://raw.githubusercontent.com/3393931673/smart-door/release';
 const OTA_MANIFEST_URL = OTA_BASE_URL + '/version.json';
 const OTA_FIRMWARE_URL = OTA_BASE_URL + '/firmware.bin';
 /* GitHub 仓库：App 内上传固件走 GitHub Contents API，token 仅存本机 localStorage */
@@ -352,7 +355,20 @@ const GH_OWNER = '3393931673';
 const GH_REPO = 'smart-door';
 const GH_BRANCH = 'main';
 /* App 自身版本：与 android/app/build.gradle 的 versionName 保持一致 */
-const APP_VERSION = '1.2.6';
+const APP_VERSION = '1.3.0';
+/*
+ * 指令签名主密钥：CI 构建 APK 时会把下面的占位符替换为 GitHub Secret CMD_MASTER_KEY，
+ * 必须与固件 app_secrets.h 中的 APP_CMD_MASTER_KEY 完全一致。
+ * 占位符未被替换（本地调试/网页版）时回退到与固件相同的公开默认值。
+ */
+const CMD_MASTER_KEY_BUILT = '__CMD_MASTER_KEY__';
+const CMD_MASTER_KEY_DEFAULT = '9f2c4e7a1b3d5f6081a2b3c4d5e6f7089a0b1c2d3e4f5061728394a5b6c7d8e9';
+function cmdMasterKey() {
+  if (CMD_MASTER_KEY_BUILT && CMD_MASTER_KEY_BUILT.indexOf('__CMD_') !== 0) {
+    return CMD_MASTER_KEY_BUILT;
+  }
+  return CMD_MASTER_KEY_DEFAULT;
+}
 /* 打开页面时自动检查；服务器上有更高版本就弹“是否更新” */
 const APP_UPDATE_MANIFEST_URL = OTA_BASE_URL + '/app_version.json';
 let appUpdateInfo = null;
@@ -361,7 +377,38 @@ const DIAG_TOPIC = 'servo004';
 let lastDeviceInfo = null;
 let diagPage = 0;
 let diagTotalPages = 0;
-let diagPollTimer = null;
+/*
+ * 设备协议自动识别：
+ *   - V3.9.0 及以上：敏感指令全部走 V2 签名（HMAC-SHA256 + 防重放）
+ *   - V3.8.x 及以前：旧固件不认识签名报文，App 自动退回旧版明文指令，
+ *     这样手机先升级 App 不会失去控制；设备升级到 V3.9.0 后自动切回签名协议。
+ */
+let deviceProto = 'unknown';   /* 'legacy' | 'v2' | 'unknown' */
+let protoDetectPromise = null;
+function protoStorageKey() { return 'door_proto_' + uid(); }
+function loadDeviceProto() {
+  deviceProto = 'unknown';
+  try {
+    const v = uid() ? localStorage.getItem(protoStorageKey()) : null;
+    if (v === 'legacy' || v === 'v2') deviceProto = v;
+  } catch (e) {}
+}
+function setDeviceProto(p) {
+  if (p !== 'legacy' && p !== 'v2') return;
+  if (deviceProto === p) return;
+  deviceProto = p;
+  try { if (uid()) localStorage.setItem(protoStorageKey(), p); } catch (e) {}
+}
+function protoFromFw(fw) {
+  const m = /^V?(\d+)\.(\d+)\.(\d+)/i.exec(String(fw || ''));
+  if (!m) return null;
+  const maj = Number(m[1]), min = Number(m[2]);
+  return (maj > 3 || (maj === 3 && min >= 9)) ? 'v2' : 'legacy';
+}
+function noteDeviceFw(fw) {
+  const p = protoFromFw(fw);
+  if (p) setDeviceProto(p);
+}
 
 function uid() { return localStorage.getItem('door_uid') || ''; }
 function topic() {
@@ -391,6 +438,156 @@ function requestId() {
 }
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
+/* ===== 带超时的 fetch：避免网络卡死时请求永远挂起、界面一直转圈 ===== */
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const ms = timeoutMs || 12000;
+  if (typeof AbortController === 'function') {
+    const ctrl = new AbortController();
+    const opts = Object.assign({}, options || {}, { signal: ctrl.signal });
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, ms);
+    try { return await fetch(url, opts); } finally { clearTimeout(timer); }
+  }
+  return await Promise.race([
+    fetch(url, options || {}),
+    new Promise((resolve, reject) => setTimeout(() => reject(new Error('请求超时')), ms))
+  ]);
+}
+
+/* ===== 纯 JS SHA-256 / HMAC-SHA256（不依赖 crypto.subtle，兼容老 WebView） ===== */
+function utf8Bytes(str) {
+  const s = String(str);
+  const out = [];
+  for (let i = 0; i < s.length; i++) {
+    let c = s.charCodeAt(i);
+    if (c < 0x80) {
+      out.push(c);
+    } else if (c < 0x800) {
+      out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+    } else if (c >= 0xD800 && c <= 0xDBFF) {
+      const c2 = (i + 1 < s.length) ? s.charCodeAt(i + 1) : 0;
+      if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+        c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
+        i++;
+        out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      } else {
+        out.push(0xEF, 0xBF, 0xBD);
+      }
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      out.push(0xEF, 0xBF, 0xBD);
+    } else {
+      out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+  }
+  return out;
+}
+
+function sha256Bytes(input) {
+  const bytes = Array.prototype.slice.call(input || []);
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  const hi = Math.floor(bitLen / 4294967296);
+  const lo = bitLen - hi * 4294967296;
+  bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255);
+  bytes.push((lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+  const w = new Array(64);
+  const rotr = function (x, n) { return (x >>> n) | (x << (32 - n)); };
+  for (let off = 0; off < bytes.length; off += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = ((bytes[off + i * 4] << 24) | (bytes[off + i * 4 + 1] << 16) |
+              (bytes[off + i * 4 + 2] << 8) | bytes[off + i * 4 + 3]) | 0;
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ ((~e) & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0;
+      d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+  }
+  const out = [];
+  for (let i = 0; i < 8; i++) {
+    out.push((H[i] >>> 24) & 255, (H[i] >>> 16) & 255, (H[i] >>> 8) & 255, H[i] & 255);
+  }
+  return out;
+}
+
+function hmacSha256(keyBytes, msgBytes) {
+  let key = Array.prototype.slice.call(keyBytes || []);
+  if (key.length > 64) key = sha256Bytes(key);
+  while (key.length < 64) key.push(0);
+  const ipad = [], opad = [];
+  for (let i = 0; i < 64; i++) { ipad.push(key[i] ^ 0x36); opad.push(key[i] ^ 0x5c); }
+  const inner = sha256Bytes(ipad.concat(Array.prototype.slice.call(msgBytes || [])));
+  return sha256Bytes(opad.concat(inner));
+}
+
+function bytesToHex(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const v = bytes[i] & 255;
+    s += (v < 16 ? '0' : '') + v.toString(16);
+  }
+  return s;
+}
+
+/* 设备签名密钥 = HMAC-SHA256(master_key, 巴法云私钥)，与固件 cmd_auth.c 完全一致 */
+let cachedDeviceKey = null;
+let cachedDeviceKeyUid = '';
+function deviceSigningKey() {
+  const u = uid();
+  if (cachedDeviceKey && cachedDeviceKeyUid === u) return cachedDeviceKey;
+  cachedDeviceKeyUid = u;
+  cachedDeviceKey = hmacSha256(utf8Bytes(cmdMasterKey()), utf8Bytes(u));
+  return cachedDeviceKey;
+}
+
+function randomNonceHex() {
+  const b = [];
+  for (let i = 0; i < 8; i++) b.push(0);
+  if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+    try {
+      const arr = new Uint8Array(8);
+      window.crypto.getRandomValues(arr);
+      for (let i = 0; i < 8; i++) b[i] = arr[i];
+      return bytesToHex(b);
+    } catch (e) { /* 回退到 Math.random */ }
+  }
+  for (let i = 0; i < 8; i++) b[i] = Math.floor(Math.random() * 256);
+  return bytesToHex(b);
+}
+
+/* V2 签名报文：V2:<cmd>:<ts>:<nonce>:<sig>:<data>，签名原文 V2|cmd|ts|nonce|data */
+function encodeSignedMessage(cmd, data) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const nonce = randomNonceHex();
+  const raw = 'V2|' + cmd + '|' + ts + '|' + nonce + '|' + data;
+  const sig = bytesToHex(hmacSha256(deviceSigningKey(), utf8Bytes(raw)));
+  return 'V2:' + cmd + ':' + ts + ':' + nonce + ':' + sig + ':' + data;
+}
+
 function httpUrl(url) {
   return url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
 }
@@ -406,9 +603,27 @@ async function httpGetText(url) {
     if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
     return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
   }
-  const res = await fetch(target, { cache: 'no-store' });
+  const res = await fetchWithTimeout(target, { cache: 'no-store' }, 12000);
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return await res.text();
+}
+
+/* 清单统一取法：raw 优先，jsDelivr 兜底，两者都带时间戳穿透。
+   jsDelivr 对 @release 标签的解析结果会长期缓存，purge 失败时会一直
+   返回旧版本号，导致 App 判“已是最新”而不给设备发 OTA_START。 */
+async function httpGetTextAny(url) {
+  const ts = 't=' + Date.now();
+  const cands = [];
+  if (url.indexOf(OTA_BASE_URL) === 0) {
+    cands.push(OTA_RAW_BASE_URL + url.slice(OTA_BASE_URL.length));
+  }
+  cands.push(url);
+  let lastErr = null;
+  for (let i = 0; i < cands.length; i++) {
+    const u = cands[i] + (cands[i].indexOf('?') >= 0 ? '&' : '?') + ts;
+    try { return await httpGetText(u); } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('HTTP failed');
 }
 async function httpHead(url) {
   const target = httpUrl(url);
@@ -416,7 +631,7 @@ async function httpHead(url) {
     const res = await Capacitor.Plugins.CapacitorHttp.request({ url: target, method: 'HEAD' });
     return res.status;
   }
-  const res = await fetch(target, { method: 'HEAD', cache: 'no-store' });
+  const res = await fetchWithTimeout(target, { method: 'HEAD', cache: 'no-store' }, 10000);
   return res.status;
 }
 function versionParts(v) {
@@ -456,7 +671,7 @@ async function checkAppUpdate(manual, silent) {
   const st = $('appVerStatus');
   try {
     if (manual && st) setMessage(st, '正在检查…', false);
-    const text = await httpGetText(APP_UPDATE_MANIFEST_URL);
+    const text = await httpGetTextAny(APP_UPDATE_MANIFEST_URL);
     const info = JSON.parse(text);
     if (!info || !info.version) throw new Error('bad manifest');
     const newer = isNewerVersion(info.version, APP_VERSION);
@@ -498,10 +713,70 @@ function openAppUpdate() {
   window.open(url, '_blank');
 }
 
-async function sendRaw(msg) {
+/* 原样发送明文指令（不签名）：仅用于探测设备版本和兼容 V3.8.x 及更早固件 */
+async function publishPlain(msg) {
   const url = 'https://apis.bemfa.com/va/sendMessage?uid=' + encodeURIComponent(uid()) +
-              '&topic=' + encodeURIComponent(topic()) + '&type=1&msg=' + encodeURIComponent(msg);
-  await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+              '&topic=' + encodeURIComponent(topic()) + '&type=1&msg=' + encodeURIComponent(String(msg));
+  await fetchWithTimeout(url, { mode: 'no-cors', cache: 'no-store' }, 15000);
+}
+
+/* 把新指令改写成旧固件（V3.8.x）认识的明文格式；其余指令新旧格式一致 */
+function toLegacyCommand(s) {
+  const idx = s.indexOf(':');
+  const cmd = idx >= 0 ? s.slice(0, idx) : s;
+  const data = idx >= 0 ? s.slice(idx + 1) : '';
+  if (cmd === 'OPEN') return 'on';
+  if (cmd === 'FP_LIST') return 'FP_LIST';
+  if (cmd === 'FP_CLEAR') return 'FP_CLEAR';
+  if (cmd === 'OTA_START') return 'OTA_START';
+  if (cmd === 'FP_ENROLL') {
+    const p = data.indexOf(':');
+    return 'FP_ENROLL:' + (p >= 0 ? data.slice(p + 1) : data);
+  }
+  if (cmd === 'FP_DEL') {
+    const p = data.indexOf(':');
+    return 'FP_DEL:' + (p >= 0 ? data.slice(p + 1) : data);
+  }
+  return s;   /* AUTH / CFG / PWD / APP_INFO / LOG_DUMP / WEBHOOK 等新旧格式相同 */
+}
+
+/* 发一条明文 APP_INFO 读取设备固件版本，判断该用 V2 签名还是旧版明文协议 */
+async function detectProtocol(timeoutMs) {
+  if (deviceProto !== 'unknown') return deviceProto;
+  if (protoDetectPromise) return protoDetectPromise;
+  protoDetectPromise = (async () => {
+    try {
+      const baseline = await readStatusOnce();
+      await publishPlain('APP_INFO');
+      const r = await waitFingerprintReport('INFO', timeoutMs || 8000, baseline ? baseline.seq : 0);
+      if (r && r.fw) {
+        noteDeviceFw(r.fw);
+        lastDeviceInfo = r;
+      }
+    } catch (e) { /* 设备离线时保持 unknown，下次操作或轮询再试 */ }
+    finally { protoDetectPromise = null; }
+    return deviceProto;
+  })();
+  return protoDetectPromise;
+}
+
+/* 所有下发指令统一入口：识别到新固件走 V2 签名，识别到旧固件走旧版明文 */
+async function sendRaw(msg) {
+  const s = String(msg);
+  if (deviceProto === 'unknown') {
+    try { await detectProtocol(8000); } catch (e) {}
+  }
+  if (deviceProto === 'legacy') {
+    await publishPlain(toLegacyCommand(s));
+    return;
+  }
+  const idx = s.indexOf(':');
+  const cmd = idx >= 0 ? s.slice(0, idx) : s;
+  const data = idx >= 0 ? s.slice(idx + 1) : '';
+  const signed = encodeSignedMessage(cmd, data);
+  const url = 'https://apis.bemfa.com/va/sendMessage?uid=' + encodeURIComponent(uid()) +
+              '&topic=' + encodeURIComponent(topic()) + '&type=1&msg=' + encodeURIComponent(signed);
+  await fetchWithTimeout(url, { mode: 'no-cors', cache: 'no-store' }, 15000);
 }
 
 async function send(msg, label) {
@@ -551,6 +826,50 @@ async function requestDevice(command, id, onWait) {
  * 返回结果按 unix 升序排好，最后一个就是最新一条。
  */
 let lastFetchInfo = '';
+/* 设备最近一次活动时间（毫秒）：来自 servo003 消息的 unix 时间戳，用于在线/离线指示 */
+let lastDeviceSeen = 0;
+
+function recordDeviceSeen(list) {
+  let maxTs = 0;
+  for (let i = 0; i < list.length; i++) {
+    let ts = Number(list[i] && list[i].unix);
+    if (isFinite(ts) && ts > 0) {
+      if (ts < 1e12) ts *= 1000;   /* 秒级时间戳 -> 毫秒 */
+      if (ts > maxTs) maxTs = ts;
+    }
+  }
+  if (maxTs > 0) {
+    if (maxTs > lastDeviceSeen) lastDeviceSeen = maxTs;
+  } else if (list.length) {
+    /* 接口没给 unix 时退化为：能读到消息即视为设备刚有活动 */
+    if (Date.now() > lastDeviceSeen) lastDeviceSeen = Date.now();
+  }
+}
+
+function updateOnlineBadge() {
+  const el = $('feedLive');
+  if (!el) return;
+  if (!uid()) {
+    el.textContent = '未连接';
+    el.classList.add('offline');
+    return;
+  }
+  if (!lastDeviceSeen) {
+    el.textContent = '等待设备心跳…';
+    el.classList.add('offline');
+    return;
+  }
+  const diff = Date.now() - lastDeviceSeen;
+  /* 心跳每 120 秒一次，超过 5 分钟没有任何消息判为离线 */
+  if (diff <= 300000) {
+    el.textContent = '设备在线';
+    el.classList.remove('offline');
+  } else {
+    const mins = Math.floor(diff / 60000);
+    el.textContent = '设备离线 · 最后活动 ' + (mins >= 1 ? (mins + ' 分钟前') : '刚刚');
+    el.classList.add('offline');
+  }
+}
 
 async function fetchTopicMessages(t, want) {
   const tries = [want, 10, 6, 3, 2, 1].filter((n, i, a) => n >= 1 && a.indexOf(n) === i);
@@ -559,13 +878,14 @@ async function fetchTopicMessages(t, want) {
     try {
       const url = 'https://apis.bemfa.com/va/getmsg?uid=' + encodeURIComponent(uid()) +
                   '&topic=' + encodeURIComponent(t) + '&type=1&num=' + n + '&_=' + Date.now();
-      const res = await fetch(url, { cache: 'no-store' });
+      const res = await fetchWithTimeout(url, { cache: 'no-store' }, 10000);
       const j = await res.json();
       if (!j || j.code !== 0) { lastErr = 'code=' + (j ? j.code : '?'); continue; }
       if (!Array.isArray(j.data)) continue;   /* data:null -> 换更小的 num 再试 */
       const list = j.data.filter((d) => d && d.msg);
       if (list.length) {
         list.sort((a, b) => (Number(a.unix) || 0) - (Number(b.unix) || 0));
+        if (t === 'servo003') recordDeviceSeen(list);
         return list;
       }
       /* 空数组：可能确实没消息，也可能是“要的条数比现有消息多”，继续试更小的 num */
@@ -663,6 +983,8 @@ function describeEvent(obj) {
     if (obj.status === '关门') return { text: '门已关闭', level: 'info' };
   }
   switch (obj.cmd) {
+    case 'HB':
+      return null;  /* 心跳只用于在线状态，不写入活动流 */
     case 'INFO':
       return { text: '设备上线（固件 ' + (obj.fw || '--') + '）', level: 'ok' };
     case 'FP_MATCH':
@@ -739,13 +1061,19 @@ async function pollFeed() {
   /* 设置页打开时先不刷主页动态，返回后自然接上 */
   if ($('configView') && !$('configView').hidden) return;
 
-  /* 只读设备上报主题，不读控制主题（避免把自己的指令当成动态） */
-  const msgs = await fetchTopic('servo003');
+  /* 只读设备上报主题，不读控制主题（避免把自己的指令当成动态）；
+     fetchTopicMessages 内部会顺便用 unix 时间戳刷新在线状态 */
+  const list = await fetchTopicMessages('servo003', 20);
+  const msgs = list.map((d) => d.msg);
   const bucket = Math.floor(Date.now() / 60000);  /* 无 seq 的文本回执按分钟去重，允许稍后重复 */
   let changed = false;
   for (const raw of msgs) {
     let obj = null;
     try { obj = JSON.parse(raw); } catch (e) { /* 纯文本回执 */ }
+    if (obj && obj.fw) {
+      noteDeviceFw(obj.fw);   /* 任何上报（INFO / HB）都顺带刷新固件协议模式 */
+      if (obj.cmd === 'INFO') lastDeviceInfo = obj;
+    }
     const info = obj ? describeEvent(obj) : describeText(raw);
     if (!info) continue;
     /* 设备重启后 seq 会从 1 重新开始，看到“上线”就清空去重表，避免新事件被误判为旧消息 */
@@ -771,8 +1099,9 @@ async function pollFeed() {
 
 function startFeedPolling() {
   if (feedTimer) return;
-  pollFeed();
-  feedTimer = setInterval(pollFeed, 2500);
+  pollFeed(); updateOnlineBadge();
+  /* 4 秒轮询一次，降低巴法云额度消耗和手机耗电；页面隐藏时暂停（visibilitychange 恢复） */
+  feedTimer = setInterval(() => { pollFeed(); updateOnlineBadge(); }, 4000);
 }
 
 /* 读一次控制主题里最新的 JSON（没有则返回 null），用于记录“旧消息”的 seq */
@@ -787,13 +1116,16 @@ async function readStatusOnce() {
   return null;
 }
 
-/* 轮询上报主题，等待固件对某条指令的回复（按 cmd + seq 匹配） */
+/* 轮询上报主题，等待固件对某条指令的回复（按 cmd + seq 匹配）。
+   同一批消息里优先取 seq 最大的一条；旧固件 INFO 没有 seq，取最后（最新）一条。 */
 async function waitFingerprintReport(cmd, timeoutMs, baselineSeq) {
   const deadline = Date.now() + timeoutMs;
   let baseline = (baselineSeq === null || baselineSeq === undefined) ? null : Number(baselineSeq);
   while (Date.now() < deadline) {
     await delay(900);
     const msgs = await fetchMessages();
+    let best = null;
+    let bestSeq = -1;
     for (const text of msgs) {
       let obj = null;
       try { obj = JSON.parse(text); } catch (e) { continue; }
@@ -803,25 +1135,40 @@ async function waitFingerprintReport(cmd, timeoutMs, baselineSeq) {
       if (obj.cmd === 'INFO') baseline = null;
       if (obj.cmd !== cmd) continue;
       if (baseline !== null && obj.seq !== undefined && obj.seq <= baseline) continue;
-      return obj;
+      if (obj.seq !== undefined) {
+        if (Number(obj.seq) > bestSeq) { bestSeq = Number(obj.seq); best = obj; }
+      } else if (bestSeq < 0) {
+        best = obj;
+      }
     }
+    if (best) return best;
   }
   return null;
 }
 
 function setFpMsg(text, isError) { setMessage($('fpStatus'), text, isError); }
 
-/* 读取指纹列表：发 FP_LIST，然后读上报主题里的 {"cmd":"FP_LIST","items":[...]} 回复 */
+/* 设备端密码校验未通过（会话密码过期/改密后未重新验证）：清空本地会话并提示重验 */
+function onFpAuthFailed() {
+  sessionPassword = '';
+  setFpMsg('设置密码已失效，请返回后重新验证密码', true);
+}
+
+/* 读取指纹列表：发 FP_LIST:<pwd>，然后读上报主题里的 {"cmd":"FP_LIST","items":[...]} 回复 */
 async function refreshFpList(silent) {
   if (!uid()) return;
   return withDevice(async () => {
     if (!silent) setFpMsg('正在读取列表…', false);
     try {
       const baseline = await readStatusOnce();
-      await sendRaw('FP_LIST');
+      await sendRaw('FP_LIST:' + sessionPassword);
       const r = await waitFingerprintReport('FP_LIST', 20000, baseline ? baseline.seq : 0);
       if (!r) {
         setFpMsg('未收到回复。' + (lastFetchInfo || '请检查手机网络和巴法云私钥'), true);
+        return;
+      }
+      if (r.result === 'auth_fail') {
+        onFpAuthFailed();
         return;
       }
       if (r.result !== 'ok') {
@@ -895,7 +1242,7 @@ async function addFingerprint(name) {
   await withDevice(async () => {
   try {
     const baseline = await readStatusOnce();
-    await sendRaw('FP_ENROLL:' + name);
+    await sendRaw('FP_ENROLL:' + sessionPassword + ':' + name);
     const r = await waitFingerprintReport('FP_ENROLL', 240000, baseline ? baseline.seq : 0);
     if (!r) {
       setMessage(st, '未收到录入结果。' + (lastFetchInfo || '请查看串口日志'), true);
@@ -904,6 +1251,11 @@ async function addFingerprint(name) {
     if (r.result === 'ok') {
       setMessage(st, '录入成功：“' + (r.name || name) + '”已保存（编号 ' + r.page + '）', false);
       setTimeout(backFromAddFp, 1500);
+    } else if (r.result === 'auth_fail') {
+      sessionPassword = '';
+      setMessage(st, '设置密码已失效，请返回后重新验证密码', true);
+    } else if (r.result === 'bad_name') {
+      setMessage(st, '指纹名称过长，请缩短后重试', true);
     } else if (r.result === 'library_full') {
       setMessage(st, '指纹库已满（' + r.count + ' 枚），请先删除不用的指纹', true);
     } else if (r.result === 'not_ready') {
@@ -925,10 +1277,12 @@ async function deleteFingerprint(page, name) {
   return withDevice(async () => {
     try {
       const baseline = await readStatusOnce();
-      await sendRaw('FP_DEL:' + page);
+      await sendRaw('FP_DEL:' + sessionPassword + ':' + page);
       const r = await waitFingerprintReport('FP_DEL', 12000, baseline ? baseline.seq : 0);
       if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
-      if (r.result === 'ok') {
+      if (r.result === 'auth_fail') {
+        onFpAuthFailed();
+      } else if (r.result === 'ok') {
         setFpMsg('已删除“' + name + '”', false);
         /* 放到锁外刷新列表，避免在设备对话中再排队等待自己 */
         setTimeout(() => refreshFpList(true), 300);
@@ -950,7 +1304,7 @@ async function showConfigView() {
   await checkOta(true);
   refreshDiagInfo();
   await refreshFpList(true);
-  startDiagPolling();
+  /* 诊断日志改成按需：不在进设置页时自动拉取，只有用户点“拉取最近日志”才拉 */
 }
 
 /* 读取固件版本、硬件号、芯片型号、指纹数量（固件回 {"cmd":"INFO",...}） */
@@ -969,6 +1323,7 @@ async function refreshDeviceInfo() {
         return;
       }
       lastDeviceInfo = r;
+      if (r.fw) noteDeviceFw(r.fw);
       $('infoFw').textContent = r.fw || '--';
       $('infoHw').textContent = r.hw || '--';
       $('infoChip').textContent = (r.chip || '--') + (r.mac ? '　' + r.mac : '');
@@ -983,12 +1338,16 @@ async function refreshDeviceInfo() {
   });
 }
 
+/* 当前可升级固件的清单（包含 sha256，升级时一起下发给设备校验） */
+let otaManifest = null;
+
 /* 检查服务器上有没有比设备更新的固件；没有就隐藏升级入口 */
 async function checkOta(silent) {
   const status = $('otaStatus');
   const newRow = $('otaNewRow');
   const notes = $('otaNotes');
   const upBtn = $('otaUpgradeBtn');
+  otaManifest = null;
   newRow.hidden = true;
   notes.hidden = true;
   upBtn.hidden = true;
@@ -1007,7 +1366,7 @@ async function checkOta(silent) {
 
   let manifest;
   try {
-    manifest = JSON.parse(await httpGetText(OTA_MANIFEST_URL));
+    manifest = JSON.parse(await httpGetTextAny(OTA_MANIFEST_URL));
   } catch (e) {
     /* 服务器上没放 version.json：按“没有新固件”处理，不显示升级入口 */
     setMessage(status, silent ? '' : '未发现新固件', false);
@@ -1019,6 +1378,14 @@ async function checkOta(silent) {
     return;
   }
 
+  /* 消费级固件必须校验 SHA-256：清单里没有合法校验值就不允许升级 */
+  const sha = String(manifest.sha256 || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha)) {
+    setMessage(status, '服务器固件清单缺少 SHA-256 校验值，已阻止升级（请用新版 CI 重新发布固件）', true);
+    return;
+  }
+  manifest.sha256 = sha;
+
   try {
     const code = await httpHead(OTA_FIRMWARE_URL);
     if (code === 404) {
@@ -1027,6 +1394,7 @@ async function checkOta(silent) {
     }
   } catch (e) { /* 无法判断文件时，以 version.json 为准 */ }
 
+  otaManifest = manifest;
   $('otaNew').textContent = 'v' + remote.replace(/^v/i, '');
   if (manifest.notes) {
     notes.textContent = manifest.notes;
@@ -1034,13 +1402,13 @@ async function checkOta(silent) {
   }
   newRow.hidden = false;
   upBtn.hidden = false;
-  setMessage(status, '发现新固件，可以升级', false);
+  setMessage(status, '发现新固件（已带 SHA-256 校验），可以升级', false);
 }
 
 /* 设置页：显示服务器上最新发布的固件版本（仅展示，设备升级走上方「固件升级」） */
 async function loadOtaFileCard() {
   try {
-    const info = JSON.parse(await httpGetText(OTA_MANIFEST_URL));
+    const info = JSON.parse(await httpGetTextAny(OTA_MANIFEST_URL));
     const v = String(info.version || '').replace(/^v/i, '');
     $('otaFileVersion').textContent = v ? 'v' + v : '--';
     $('otaFileDate').textContent = info.release_date || '--';
@@ -1061,6 +1429,15 @@ function fileToBase64(file) {
     };
     r.onerror = () => reject(r.error || new Error('读取文件失败'));
     r.readAsDataURL(file);
+  });
+}
+
+function fileToBytes(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(new Uint8Array(r.result));
+    r.onerror = () => reject(r.error || new Error('读取文件失败'));
+    r.readAsArrayBuffer(file);
   });
 }
 
@@ -1137,17 +1514,20 @@ async function uploadFirmware() {
   const ver = $('fwVerInput').value.trim().replace(/^v/i, '');
   if (!token) { setMessage(statusEl, '请先填写 GitHub Token', true); return; }
   if (!file) { setMessage(statusEl, '请选择固件文件 firmware.bin', true); return; }
-  if (!/^\d+(\.\d+)*$/.test(ver)) { setMessage(statusEl, '版本号格式不对，例如 3.8.5', true); return; }
+  if (!/^\d+(\.\d+)*$/.test(ver)) { setMessage(statusEl, '版本号格式不对，例如 3.9.0', true); return; }
   btn.disabled = true;
   try {
     localStorage.setItem('door_gh_token', token);
-    setMessage(statusEl, '正在读取文件…', false);
+    setMessage(statusEl, '正在读取并计算 SHA-256…', false);
     const b64 = await fileToBase64(file);
+    const fwBytes = await fileToBytes(file);
+    const fwSha256 = bytesToHex(sha256Bytes(fwBytes));
     setMessage(statusEl, '正在上传 firmware.bin 到 GitHub…', false);
     const fSha = await ghGetContentSha(token, 'firmware.bin');
     await ghPutContent(token, 'firmware.bin', b64, 'release: 固件 v' + ver + '（App 上传）', fSha);
     setMessage(statusEl, '正在更新 version.json…', false);
-    const manifest = { version: ver, file: 'firmware.bin', notes: 'Published from app', release_date: new Date().toISOString().slice(0, 10) };
+    /* 清单里必须带 sha256：设备下载完会校验，防止固件损坏或被替换 */
+    const manifest = { version: ver, file: 'firmware.bin', sha256: fwSha256, notes: 'Published from app', release_date: new Date().toISOString().slice(0, 10) };
     const jsonB64 = btoa(unescape(encodeURIComponent(JSON.stringify(manifest))));
     const vSha = await ghGetContentSha(token, 'version.json');
     await ghPutContent(token, 'version.json', jsonB64, 'release: 固件 v' + ver + ' 清单（App 上传）', vSha);
@@ -1355,19 +1735,10 @@ async function testWebhook() {
   });
 }
 
-function startDiagPolling() {
-  if (diagPollTimer) return;
-  diagPollTimer = setInterval(() => {
-    /* 只自动刷新第一页；用户正在翻旧页时不打断阅读 */
-    if (!$('configView').hidden && sessionPassword && diagPage === 0) pullDiag(0);
-  }, 15000);
-}
-
-function stopDiagPolling() {
-  if (diagPollTimer) {
-    clearInterval(diagPollTimer);
-    diagPollTimer = null;
-  }
+/* 退出诊断模式：离开设置页时通知设备立刻停止实时推送日志 */
+function exitDiagnosticMode() {
+  if (!uid()) return;
+  sendRaw('DIAG_OFF').catch(() => { /* 设备不在线时忽略 */ });
 }
 
 $('diagRefreshBtn').addEventListener('click', () => pullDiag(0));
@@ -1385,7 +1756,7 @@ $('gearBtn').addEventListener('click', () => {
 });
 $('cancelAuthBtn').addEventListener('click', () => passwordDialog.close());
 $('backBtn').addEventListener('click', () => {
-  stopDiagPolling();
+  exitDiagnosticMode();
   sessionPassword = '';
   $('configView').hidden = true;
   $('mainView').hidden = false;
@@ -1401,7 +1772,11 @@ $('authBtn').addEventListener('click', async () => {
       setMessage($('authStatus'), '正在等待单片机验证，已等待 ' + seconds + ' 秒（最长 60 秒）…', false);
     });
     if (parts[0] !== 'AUTH_OK') {
-      setMessage($('authStatus'), '密码错误，请重新输入', true);
+      if (parts[2] === 'LOCKED') {
+        setMessage($('authStatus'), '密码连续错误次数过多，已锁定 1 分钟，请稍后再试', true);
+      } else {
+        setMessage($('authStatus'), '密码错误，请重新输入', true);
+      }
       return;
     }
     sessionPassword = password;
@@ -1429,7 +1804,11 @@ $('saveConfigBtn').addEventListener('click', async () => {
       $('angleInput').value = parts[2];
       $('holdInput').value = parts[3];
       setMessage($('configStatus'), '单片机已保存：开门 ' + parts[2] + '°，保持 ' + parts[3] + ' 秒', false);
+    } else if (parts[2] === 'LOCKED') {
+      sessionPassword = '';
+      setMessage($('configStatus'), '密码连续错误次数过多，已锁定 1 分钟，请返回后稍后重新验证', true);
     } else if (parts[2] === 'AUTH') {
+      sessionPassword = '';
       setMessage($('configStatus'), '密码已失效，请返回后重新验证', true);
     } else if (parts[2] === 'RANGE') {
       setMessage($('configStatus'), '单片机拒绝：角度须为 0～180°，保持时间须为 1～60 秒', true);
@@ -1454,9 +1833,13 @@ $('changePasswordBtn').addEventListener('click', async () => {
       sessionPassword = newPassword;
       $('newPasswordInput').value = '';
       setMessage($('configStatus'), '密码已由单片机保存，下次进入请使用新密码', false);
+    } else if (parts[2] === 'LOCKED') {
+      sessionPassword = '';
+      setMessage($('configStatus'), '密码连续错误次数过多，已锁定 1 分钟，请返回后稍后重新验证', true);
     } else if (parts[2] === 'RANGE') {
       setMessage($('configStatus'), '单片机拒绝：新密码须为 4～16 位数字', true);
     } else {
+      sessionPassword = '';
       setMessage($('configStatus'), '密码修改失败，请返回后重新验证', true);
     }
   } catch (e) {
@@ -1466,16 +1849,19 @@ $('changePasswordBtn').addEventListener('click', async () => {
   }
 });
 
-openBtn.addEventListener('click', () => { send('on', '开门'); pollDoorStatus(); });
+openBtn.addEventListener('click', () => { send('OPEN', '开门'); pollDoorStatus(); });
 
 $('fpAddBtn').addEventListener('click', () => {
   if (!requireConnection()) return;
+  if (!sessionPassword) { alert('设置密码已失效，请返回后重新验证密码'); return; }
   showAddFpView();
 });
 $('addFpBackBtn').addEventListener('click', backFromAddFp);
 $('fpNameOkBtn').addEventListener('click', () => {
   const name = $('fpNameInput').value.trim();
   if (!name) { alert('请先输入指纹名称'); return; }
+  /* 固件 NVS 名称上限 48 字节，提前校验避免白等录入 */
+  if (utf8Bytes(name).length > 48) { alert('指纹名称过长（中文最多 16 个字，英文最多 48 个字符）'); return; }
   addFingerprint(name);
 });
 $('fpNameInput').addEventListener('keydown', (event) => {
@@ -1491,10 +1877,12 @@ $('fpClearBtn').addEventListener('click', async () => {
   await withDevice(async () => {
     try {
       const baseline = await readStatusOnce();
-      await sendRaw('FP_CLEAR');
+      await sendRaw('FP_CLEAR:' + sessionPassword);
       const r = await waitFingerprintReport('FP_CLEAR', 12000, baseline ? baseline.seq : 0);
       if (!r) { setFpMsg('未收到结果。' + (lastFetchInfo || '请检查设备是否在线'), true); return; }
-      if (r.result === 'ok') {
+      if (r.result === 'auth_fail') {
+        onFpAuthFailed();
+      } else if (r.result === 'ok') {
         setFpMsg('指纹库已清空', false);
         setTimeout(() => refreshFpList(true), 300);
       } else { setFpMsg('清空失败，请重试', true); }
@@ -1509,15 +1897,118 @@ $('fwFileInput').addEventListener('change', () => {
   $('fwFileName').textContent = f ? (f.name + '（' + Math.max(1, Math.round(f.size / 1024)) + ' KB）') : '未选择文件';
 });
 $('ghTokenInput').value = localStorage.getItem('door_gh_token') || '';
+/* 固件 OTA 失败原因 -> 用户可读提示 */
+function otaErrorText(code) {
+  const map = {
+    AUTH: '设置密码已失效，请返回后重新验证密码',
+    BAD_SHA: '固件校验值格式错误，请重新检查更新',
+    BAD_ARGS: '升级指令格式错误',
+    NO_NET: '设备当前没有联网，请确认 Wi-Fi 后重试',
+    SHA_MISMATCH: '下载到的固件校验不通过（文件损坏或被替换），已拒升级',
+    'ESP_ERR_INVALID_STATE': '设备正忙或正在升级中，请稍后再试',
+    'ESP_ERR_TIMEOUT': '设备下载固件超时，请检查网络后重试',
+    'ESP_ERR_NO_MEM': '设备内存不足，升级失败',
+    'ESP_ERR_NOT_FOUND': '设备找不到可用升级分区'
+  };
+  const k = String(code || '');
+  return map[k] || ('设备返回错误：' + (k || '未知'));
+}
+
 $('otaUpgradeBtn').addEventListener('click', async () => {
   if (!requireConnection()) return;
+  const status = $('otaStatus');
+  const btn = $('otaUpgradeBtn');
+  if (!otaManifest || !/^[0-9a-f]{64}$/.test(String(otaManifest.sha256 || ''))) {
+    setMessage(status, '请先点「检查更新」获取带 SHA-256 校验值的固件清单', true);
+    return;
+  }
+  if (!sessionPassword) {
+    setMessage(status, '升级固件需要验证设置密码：请返回首页 → 齿轮 → 输入密码后再试', true);
+    return;
+  }
   if (!confirm('确定升级固件吗？升级过程中不要断电。')) return;
-  setMessage($('otaStatus'), '正在发送升级指令…', false);
+  if (deviceProto === 'unknown') {
+    try { await detectProtocol(8000); } catch (e) {}
+  }
+  /* 旧固件（V3.8.x）不认识 V2 签名，也没有哈希校验和升级回执：
+     发旧版 OTA_START 后轮询 INFO，等设备重启进入 V3.9.0 后自动切到签名协议 */
+  if (deviceProto === 'legacy') {
+    btn.disabled = true;
+    setMessage(status, '当前设备为旧版固件，正在发送升级指令…', false);
+    try {
+      const oldFw = String((lastDeviceInfo && lastDeviceInfo.fw) || $('infoFw').textContent || '');
+      await publishPlain('OTA_START');
+      const started = Date.now();
+      const deadline = started + 180000;
+      let done = false;
+      while (Date.now() < deadline && !done) {
+        await delay(2000);
+        const sec = Math.floor((Date.now() - started) / 1000);
+        setMessage(status, '旧版固件正在下载并重启… 已等待 ' + sec + ' 秒（请勿断电）', false);
+        let msgs = [];
+        try { msgs = await fetchMessages(); } catch (e) { continue; }
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          let obj;
+          try { obj = JSON.parse(msgs[i]); } catch (e) { continue; }
+          if (!obj || obj.cmd !== 'INFO' || !obj.fw) continue;
+          if (protoFromFw(obj.fw) === 'v2' && String(obj.fw) !== oldFw) {
+            noteDeviceFw(obj.fw);
+            lastDeviceInfo = obj;
+            $('infoFw').textContent = obj.fw;
+            $('otaCurrent').textContent = obj.fw;
+            setMessage(status, '升级完成，设备已重启到 ' + obj.fw + '，后续指令自动切换为 V2 签名协议', false);
+            done = true;
+            break;
+          }
+        }
+      }
+      if (!done) {
+        setMessage(status, '等待升级结果超时，请返回首页读取设备信息确认固件版本', true);
+      }
+    } catch (e) {
+      setMessage(status, '网络发送失败，请检查手机网络', true);
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+  const req = requestId();
+  btn.disabled = true;
+  setMessage(status, '正在发送升级指令…', false);
   try {
-    await sendRaw('OTA_START');
-    setMessage($('otaStatus'), '升级指令已发送，设备会自动下载并重启', false);
+    await sendRaw('OTA_START:' + sessionPassword + ':' + otaManifest.sha256 + ':' + req);
+    const started = Date.now();
+    const deadline = started + 180000;
+    let handled = false;
+    while (Date.now() < deadline && !handled) {
+      await delay(2000);
+      const sec = Math.floor((Date.now() - started) / 1000);
+      setMessage(status, '设备正在下载并校验固件… 已等待 ' + sec + ' 秒（请勿断电）', false);
+      let msgs = [];
+      try { msgs = await fetchMessages(); } catch (e) { continue; }
+      for (let i = 0; i < msgs.length; i++) {
+        let obj;
+        try { obj = JSON.parse(msgs[i]); } catch (e) { continue; }
+        if (!obj || String(obj.req || '') !== req) continue;
+        if (obj.cmd === 'OTA_SUCCESS') {
+          setMessage(status, '升级完成，设备正在重启，约 10 秒后恢复在线；重启后固件版本会更新', false);
+          handled = true;
+          break;
+        }
+        if (obj.cmd === 'OTA_FAIL') {
+          setMessage(status, '升级失败：' + otaErrorText(obj.error), true);
+          handled = true;
+          break;
+        }
+      }
+    }
+    if (!handled) {
+      setMessage(status, '等待升级结果超时，请稍后检查设备是否已重启并查看固件版本', true);
+    }
   } catch (e) {
-    setMessage($('otaStatus'), '网络发送失败，请检查手机网络', true);
+    setMessage(status, '网络发送失败，请检查手机网络', true);
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -1536,6 +2027,8 @@ $('saveConnectionBtn').addEventListener('click', () => {
   localStorage.removeItem('door_status_topic');
   connectionDialog.close();
   refreshLabel();
+  loadDeviceProto();
+  if (uid()) setTimeout(() => { detectProtocol(8000); }, 300);
   showStatus('连接设置已保存（控制主题：' + topic() + '）', false);
 });
 
@@ -1550,7 +2043,9 @@ if (/Android/i.test(navigator.userAgent)) {
 
 refreshLabel();
 $('appVersionLabel').textContent = 'App v' + APP_VERSION;
+loadDeviceProto();
 startFeedPolling();
+if (uid()) setTimeout(() => { detectProtocol(12000); }, 500);
 if (!uid()) connectionDialog.showModal();
 
 const isNativeApp = !!(window.Capacitor &&
@@ -1578,6 +2073,9 @@ if (!isNativeApp) {
 }
 window.addEventListener('offline', () => showStatus('手机当前无网络，无法远程开门；指纹仍可正常使用', true));
 window.addEventListener('online', () => showStatus('网络已恢复', false));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { pollFeed(); updateOnlineBadge(); }
+});
 </script>
 </body>
 </html>

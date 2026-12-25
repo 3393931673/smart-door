@@ -38,12 +38,25 @@ esp_err_t ota_service_init(const char *report_topic);
 
 /**
  * @brief 启动 OTA 升级流程（内部创建独立任务）
- * @param firmware_url 固件地址（不能为 NULL）
+ * @param firmware_url   固件地址（不能为 NULL）
+ * @param expected_sha256 发布清单里的固件 SHA-256（64 位十六进制，必须匹配才允许切换启动分区）
+ * @param req_id         App 请求号（可为 NULL；升级结果会带回该请求号，便于 App 精确匹配）
  */
-esp_err_t ota_service_start_upgrade(const char *firmware_url);
+esp_err_t ota_service_start_upgrade(const char *firmware_url,
+                                    const char *expected_sha256,
+                                    const char *req_id);
 
 /** 当前是否运行在 OTA 分区上 */
 bool ota_service_is_ota_partition(void);
+
+/** 当前固件是否处于「OTA 待确认」状态（新固件首次启动，尚未验证健康） */
+bool ota_service_boot_is_pending_verify(void);
+
+/** 确认当前运行固件有效（取消回滚）；非待确认状态时为空操作 */
+void ota_service_mark_running_valid(void);
+
+/** 将当前待确认固件标记为无效并回滚重启（失败也会重启） */
+void ota_service_rollback_and_reboot(void);
 
 #ifdef __cplusplus
 }

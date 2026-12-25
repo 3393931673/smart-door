@@ -13,13 +13,22 @@
  * ===================================================================== */
 #include "bemfa_mqtt.h"
 #include "esp_log.h"
+#include "esp_crt_bundle.h"
 #include "mqtt_client.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define BEMFA_BROKER_URI  "mqtt://bemfa.com:9501"   /* 巴法云 MQTT 明文端口 */
+/*
+ * 巴法云 MQTT over TLS（9503，TLS 1.2/1.3）：
+ * 明文 9501 会把 ClientID（= 用户私钥）和指令内容暴露给链路上的任何人，
+ * 消费级产品必须走加密端口，并用 ESP-IDF 自带 Mozilla 根证书包校验证书。
+ * 如遇到特殊网络环境需要回退明文，可改成 "mqtt://bemfa.com:9501"（不推荐）。
+ */
+#ifndef BEMFA_BROKER_URI
+#define BEMFA_BROKER_URI  "mqtts://bemfa.com:9503"
+#endif
 #define BEMFA_MAX_TOPICS  8                          /* 最多订阅主题数 */
 
 static const char *TAG = "bemfa_mqtt";
@@ -36,6 +45,19 @@ static int                      s_topic_count = 0;
  */
 static void mask_payload(const char *in, int len, char *out, size_t out_size)
 {
+    /* V2 签名报文：只打印指令名和长度，不打印 data（可能含密码 / 名称 / webhook） */
+    if (len >= 3 && memcmp(in, "V2:", 3) == 0) {
+        int c1 = -1;
+        for (int i = 3; i < len; i++) {
+            if (in[i] == ':') { c1 = i; break; }
+        }
+        if (c1 > 3 && c1 < 30) {
+            snprintf(out, out_size, "V2:%*s <已签名, %d 字节>", c1 - 3, in + 3, len);
+        } else {
+            snprintf(out, out_size, "V2:<已签名, %d 字节>", len);
+        }
+        return;
+    }
     int c1 = -1, c2 = -1, colons = 0;
     for (int i = 0; i < len; i++) {
         if (in[i] == ':') {
@@ -124,11 +146,14 @@ static void mqtt_event_handler(void *args, esp_event_base_t base,
 
 esp_err_t bemfa_mqtt_init(const char *client_id)
 {
-    /* 巴法云认证：ClientID = 用户私钥，username/password 留空 */
+    /* 巴法云认证：ClientID = 用户私钥，username/password 留空；TLS 用内置证书包校验 */
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri    = BEMFA_BROKER_URI,
-        .credentials.client_id = client_id,
-        .session.keepalive     = 60,
+        .broker.address.uri                  = BEMFA_BROKER_URI,
+        .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
+        .credentials.client_id               = client_id,
+        .session.keepalive                   = 60,
+        /* 断线自动重连间隔：5s 起步，避免网络抖动时疯狂重连耗电 */
+        .network.reconnect_timeout_ms        = 5000,
     };
     s_client = esp_mqtt_client_init(&cfg);
     if (!s_client) {
