@@ -1,6 +1,6 @@
 {
-  "version": "1.2.6",
+  "version": "1.3.0",
   "file": "smartdoor-latest.apk",
-  "notes": "自动编译发布：ci: 等 main 稳定后再打 release 标签，修复固件/App 并发发布把标签指到中间提交、CDN 长期返回旧版本的问题",
-  "release_date": "2026-12-12"
+  "notes": "自动编译发布：ci: 修复 App 产物提交与固件并发发布冲突（恢复注入文件并使用 autostash）",
+  "release_date": "2026-12-25"
 }
