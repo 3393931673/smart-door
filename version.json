@@ -1,7 +1,7 @@
 {
   "version": "3.9.0",
   "file": "firmware.bin",
-  "sha256": "32acc29e77ec0735c5db7f6fb22843135a7d25148e8667668bc06aa1948ea2c7",
-  "notes": "自动编译发布：feat: 固件 V3.9.0 / App 1.3.0 安全与稳定性优化（兼容旧固件平滑升级）",
+  "sha256": "8cf7d29dccc3d4b25d9a2faa346c9537f14f5bf011b9d458b09dcf860e592346",
+  "notes": "自动编译发布：ci: 修复 App 产物提交与固件并发发布冲突（恢复注入文件并使用 autostash）",
   "release_date": "2026-12-25"
 }
