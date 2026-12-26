@@ -110,7 +110,7 @@ git push -u origin main
 
 ## 三、以后怎么发新固件（日常，3 步）
 
-> 前提：你已经装好了 **App v1.3.1**、设备已经升到 **V3.9.1**（这两个的地址都已指向 `release` 标签），并且 GitHub Secret 里已配置好 `CMD_MASTER_KEY`。
+> 前提：你已经装好了 **App v1.3.1**、设备已经升到 **V3.9.1**（这两个的地址都已指向 `release` 分支），并且 GitHub Secret 里已配置好 `CMD_MASTER_KEY`。
 
 ### 步骤
 
@@ -169,7 +169,9 @@ git push -u origin main
 
 浏览器直接打开上面的地址，能下载/看到内容 = 正常。
 
-> **关于 `@release`**：地址里的 `@release` 表示从仓库的 `release` 分支读取（不是 `main`）。工作流编译完成后会把 `firmware.bin`、`version.json`、`smartdoor-latest.apk`、`app_version.json` 提交到 `release` 分支，并把该标签删掉重建 + 调用 jsDelivr 的 purge 接口清缓存，这样新文件能在 1~2 分钟内就生效。你平时只需要往 `main` 提交代码，发布这一步是自动的。
+> **关于 `@release`**：地址里的 `@release` 表示从仓库的 `release` 分支读取（不是 `main`）。工作流编译完成后会把 `firmware.bin`、`version.json`、`smartdoor-latest.apk`、`app_version.json` 提交到 `main`，再强制更新 `release` 分支指向最新产物，先等 GitHub raw 的清单刷新，再调用 jsDelivr 的 purge 接口清缓存，这样新文件能尽快生效。你平时只需要往 `main` 提交代码，发布这一步是自动的。
+>
+> ⚠️ **不要改回 git tag（标签）发布**：jsDelivr 对 tag 的“标签→提交”解析结果和标签归档缓存极长，移动同名 tag 即使删除重建 + purge，仍可能长期返回旧版本文件。统一使用长期存在的 `release` 分支即可。
 
 ---
 
@@ -183,7 +185,7 @@ git push -u origin main
 | 升级 App 后旧设备（V3.8.x）仍能操作吗 | App v1.3.1 自动识别旧固件并切到兼容模式 | 能正常开门/管理；在 App 设置页升级固件到 V3.9.1 后自动改用签名协议 |
 | 旧 App v1.2.7 在设备升级后没反应 | 旧 App 不会发 V2 签名，危险指令被新固件拒绝 | 先把手机 App 升级到 v1.3.1 |
 | Actions 固件编译失败 | 代码有语法错 | 看日志具体哪行，修代码 |
-| 编译成功但设备拉不到固件 | jsDelivr 缓存没刷新 / 仓库不是 Public | 确认仓库 Public；等 2 分钟；或在 Actions 最后一步看 purge 是否成功 |
+| 编译成功但设备拉不到固件 | jsDelivr 缓存没刷新 / 仓库不是 Public | 确认仓库 Public；Actions 手动运行「刷新 CDN 缓存」工作流（单路径 1 小时只能 purge 一次，不要连续触发）；仍不行看最后一步日志的 SHA-256 |
 | App 不提示新固件 | `version.json` 的 version 没比设备大 | 改大版本号重新发 |
 | App 没弹更新提示 | 更新检查只在打开 App 时做一次，可能被其它弹窗挡住 | 进 `设置` 页点「检查 App 更新」，或彻底关掉 App 重开 |
 | App 界面还是旧的 | 浏览器/PWA 缓存了旧网页 | 新版已改成"页面走网络优先"；若仍旧，关掉 App 重开或清缓存 |

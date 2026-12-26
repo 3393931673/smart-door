@@ -32,6 +32,10 @@ jobs:
           done
 
           echo "2) 每个路径只 purge 一次（避免 jsDelivr 限流）"
+          echo "purge @release 根路径（刷新分支解析缓存）："
+          curl -sS -m 30 "https://purge.jsdelivr.net/gh/$REPO@release" || true
+          echo
+          sleep 2
           for f in firmware.bin version.json smartdoor-latest.apk app_version.json; do
             echo "purge $f："
             curl -sS -m 30 "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true

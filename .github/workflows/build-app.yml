@@ -153,6 +153,8 @@ jobs:
               "file": "smartdoor-latest.apk",
               "sha256": sys.argv[3],
               "build_sha": sys.argv[4],
+              # 固定到本次提交的 jsDelivr 地址，不受 @release 分支缓存波动影响
+              "url": "https://cdn.jsdelivr.net/gh/${{ github.repository }}@${{ github.sha }}/smartdoor-latest.apk",
               "notes": "自动编译发布：" + first[:200],
               "release_date": datetime.date.today().isoformat(),
           }
@@ -212,13 +214,13 @@ jobs:
               sleep 10
             done
             if [ "$DONE" != "1" ]; then
-              echo "::error::等待配套流水线产物超时，本次不移动 release 标签，避免两端版本错配"
+              echo "::error::等待配套流水线产物超时，本次不更新 release 分支，避免两端版本错配"
               exit 1
             fi
           fi
 
-      # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
-      - name: 发布 release 标签并刷新 CDN
+      # 下载地址走 @release 分支：jsDelivr 对 git tag 的解析缓存极长，移动同名 tag 不生效。
+      - name: 发布 release 分支并刷新 CDN
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -254,18 +256,27 @@ jobs:
             sleep 15
           done
           TARGET=$(git rev-parse origin/main)
-          echo "release tag -> $TARGET"
-          # jsDelivr 会长期缓存“标签→提交”的解析结果，单纯移动标签不会生效。
-          # 必须删除后重建同名标签，再 purge 标签根路径和文件。
+          echo "release branch -> $TARGET"
+          # 历史遗留同名 tag 必须删除：同名时 jsDelivr 会优先解析旧 tag。
+          git push origin ":refs/tags/release" || true
           ok=0
           for i in 1 2 3 4 5; do
-            git push origin ":refs/tags/release" || true
-            git tag -f release "$TARGET"
-            if git push origin release; then ok=1; break; fi
-            echo "release 标签发布冲突，重试 $i"; sleep 3
+            if git push --force origin "$TARGET:refs/heads/release"; then ok=1; break; fi
+            echo "release 分支发布冲突，重试 $i"; sleep 3
           done
-          [ "$ok" = "1" ] || { echo "::error::release 标签发布失败"; exit 1; }
+          [ "$ok" = "1" ] || { echo "::error::release 分支发布失败"; exit 1; }
           REPO="${{ github.repository }}"
+          EXPECT_APK_SHA=$(sha256sum smartdoor-latest.apk | awk '{print $1}')
+          # 先等 GitHub raw 的 release 分支清单变成新 APK，再 purge CDN，避免回源缓存旧清单
+          RAW_OK=0
+          for i in $(seq 1 20); do
+            RA=$(curl -sS -m 20 "https://raw.githubusercontent.com/$REPO/release/app_version.json?t=$(date +%s)" 2>/dev/null || true)
+            AS=$(printf '%s' "$RA" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            echo "第 $i 次：raw release APK sha=${AS:0:12}（期望 ${EXPECT_APK_SHA:0:12}）"
+            if [ "$AS" = "$EXPECT_APK_SHA" ]; then RAW_OK=1; break; fi
+            sleep 15
+          done
+          [ "$RAW_OK" = "1" ] || { echo "::error::raw release 分支清单未刷新到新 APK"; exit 1; }
           curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" || true
           for f in smartdoor-latest.apk app_version.json; do
             echo "purge @release/$f ..."
@@ -284,9 +295,9 @@ jobs:
           for i in $(seq 1 12); do
             git fetch origin main --force --quiet 2>/dev/null || true
             TARGET=$(git rev-parse origin/main 2>/dev/null || true)
-            TAG=$(git ls-remote origin refs/tags/release 2>/dev/null | awk '{print $1}')
-            echo "等待 release 标签指向最新 main：tag=${TAG:-<空>} main=${TARGET:-<空>}"
-            if [ -n "$TARGET" ] && [ "$TAG" = "$TARGET" ]; then break; fi
+            REL=$(git ls-remote origin refs/heads/release 2>/dev/null | awk '{print $1}')
+            echo "等待 release 分支指向最新 main：branch=${REL:-<空>} main=${TARGET:-<空>}"
+            if [ -n "$TARGET" ] && [ "$REL" = "$TARGET" ]; then break; fi
             sleep 10
           done
           OK=0
@@ -309,6 +320,6 @@ jobs:
             sleep 15
           done
           if [ "$OK" != "1" ]; then
-            echo "::error::jsDelivr 仍返回旧 app_version.json 或 APK SHA-256 不一致（缓存尚未刷新/被限流），请稍后手动 purge 一次并重新校验"
+            echo "::error::jsDelivr 仍返回旧 app_version.json 或 APK SHA-256 不一致（缓存尚未刷新或被限流，单路径 purge 约 1 小时 1 次），请稍后运行「刷新 CDN 缓存」工作流并重新校验"
             exit 1
           fi
