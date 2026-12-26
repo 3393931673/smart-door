@@ -82,7 +82,7 @@ jobs:
           # 用 python 生成 JSON：提交信息可能含换行/引号，直接拼字符串会产生非法 JSON，App 解析会失败
           # 固件 SHA-256 写入发布清单，设备 OTA 下载完会校验，防止文件损坏/缓存旧固件/被替换
           FW_SHA=$(sha256sum firmware.bin | awk '{print $1}')
-          python3 - "$MSG" "${{ steps.ver.outputs.version }}" "$FW_SHA" > version.json <<'PY'
+          python3 - "$MSG" "${{ steps.ver.outputs.version }}" "$FW_SHA" "${{ github.sha }}" > version.json <<'PY'
           import json, sys, datetime
           msg = (sys.argv[1] or "").strip()
           first = msg.splitlines()[0] if msg else "手动触发"
@@ -90,6 +90,7 @@ jobs:
               "version": sys.argv[2],
               "file": "firmware.bin",
               "sha256": sys.argv[3],
+              "build_sha": sys.argv[4],
               "notes": "自动编译发布：" + first[:200],
               "release_date": datetime.date.today().isoformat(),
           }
@@ -142,36 +143,41 @@ jobs:
           fi
 
       # 同一次 push 可能同时触发固件和 App 两条流水线。
-      # 如果其中一条还没跑完，先不要移动 release 标签，否则 CDN 上会出现
-      # “新 App + 旧固件”或“新固件 + 旧 App”的错配（尤其换指令密钥时会导致开不了门）。
-      - name: 等待同一提交的配套流水线完成
+      # 不能等对方整条 run 结束（否则双方都卡在门禁互相等），改为检查两份清单里的 build_sha：
+      # 只有两端产物都已提交到 main 且 build_sha 都等于本次提交，才允许移动 release 标签。
+      - name: 等待同一提交的配套流水线产物就绪
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           OTHER="编译并发布 App"
           SHA="${{ github.sha }}"
-          for i in $(seq 1 90); do
-            STATUS=$(curl -sS -m 20 \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${{ github.repository }}/actions/runs?head_sha=$SHA&per_page=50" \
-              | OTHER="$OTHER" python3 -c "import sys,os,json,datetime; r=json.load(sys.stdin).get('workflow_runs',[]); n=datetime.datetime.now(datetime.timezone.utc); m=sorted([x for x in r if x.get('name')==os.environ['OTHER'] and (n-datetime.datetime.fromisoformat(x['created_at'].replace('Z','+00:00'))).total_seconds()<1200], key=lambda x:x.get('created_at','')); x=m[-1] if m else None; print('none' if x is None else ('done:'+str(x.get('conclusion')) if x.get('status')=='completed' else 'waiting:'+str(x.get('status'))))" 2>/dev/null || echo retry)
-            echo "第 $i 次：配套流水线 [$OTHER] -> $STATUS"
-            case "$STATUS" in
-              none)
-                echo "本次提交未触发另一条流水线，继续发布"; break ;;
-              done:success)
-                echo "另一条流水线已成功完成"; break ;;
-              done:*)
-                echo "::error::配套流水线未成功（$STATUS），本次不移动 release 标签，避免两端版本错配"
-                exit 1 ;;
-              *)
-                if [ "$i" = "90" ]; then
-                  echo "::error::等待配套流水线超时"; exit 1
-                fi
-                sleep 10 ;;
-            esac
-          done
+          OTHER_RUN=$(curl -sS -m 20 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs?head_sha=$SHA&per_page=50" \
+            | OTHER="$OTHER" python3 -c "import sys,os,json,datetime; r=json.load(sys.stdin).get('workflow_runs',[]); n=datetime.datetime.now(datetime.timezone.utc); m=[x for x in r if x.get('name')==os.environ['OTHER'] and (n-datetime.datetime.fromisoformat(x['created_at'].replace('Z','+00:00'))).total_seconds()<1200]; print('yes' if m else 'no')" 2>/dev/null || echo retry)
+          if [ "$OTHER_RUN" = "retry" ]; then
+            echo "::error::无法查询配套流水线状态"; exit 1
+          fi
+          if [ "$OTHER_RUN" = "no" ]; then
+            echo "本次提交未触发另一条流水线，继续发布"
+          else
+            DONE=0
+            for i in $(seq 1 90); do
+              git fetch origin main --force --quiet || true
+              BOTH=$({ git show origin/main:version.json 2>/dev/null; echo; git show origin/main:app_version.json 2>/dev/null; } \
+                | SHA="$SHA" python3 -c "import sys,os,json,re; ds=[json.loads(x) for x in re.findall(r'\{.*?\}', sys.stdin.read(), re.S)]; print('yes' if len(ds)>=2 and all(d.get('build_sha')==os.environ['SHA'] for d in ds) else 'no')" 2>/dev/null || echo retry)
+              echo "第 $i 次：等待两端产物都提交到 main -> $BOTH"
+              if [ "$BOTH" = "yes" ]; then
+                echo "两端产物已就绪（build_sha=$SHA）"; DONE=1; break
+              fi
+              sleep 10
+            done
+            if [ "$DONE" != "1" ]; then
+              echo "::error::等待配套流水线产物超时，本次不移动 release 标签，避免两端版本错配"
+              exit 1
+            fi
+          fi
 
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
       # 每次发版把 release tag 移到最新 commit，再 purge @release。
