@@ -25,7 +25,7 @@
 #include <string.h>
 
 #ifndef APP_DIAG_FW_VERSION
-#define APP_DIAG_FW_VERSION "V3.9.0"
+#define APP_DIAG_FW_VERSION "V3.9.1"
 #endif
 #ifndef APP_BEMFA_TOPIC_LOG
 #define APP_BEMFA_TOPIC_LOG "servo004"

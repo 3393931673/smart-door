@@ -1,15 +1,16 @@
 # 智能门禁 · 自助升级操作手册
 
-> 适用：固件 V3.9.0 及以上 / App v1.3.0 及以上
+> 适用：固件 V3.9.1 及以上 / App v1.3.1 及以上
 > 目标：**不依赖任何人**，自己就能发布新固件、升级设备和 App。
 >
-> ⚠️ **V3.9.0 安全升级注意（必读）**：V3.9.0 起所有开门/指纹/OTA 指令都必须带 HMAC 签名，
+> ⚠️ **V3.9.1 安全升级注意（必读）**：V3.9.1 起所有开门/指纹/OTA 指令都必须带 HMAC 签名，
 > 旧版 App（v1.2.7 及以前）发出的明文 `on` 指令会被拒绝。推荐升级顺序：
-> 1. 先配置 Secret `CMD_MASTER_KEY`（64 位十六进制随机串）并发布 **App v1.3.0**，让手机先升级；
-> 2. 再发布 **固件 V3.9.0**，然后在 App 设置页给设备升级。
-> **兼容说明**：App v1.3.0 会自动识别设备固件——设备还是 V3.8.x 时自动使用旧版明文协议（功能不受影响），
-> 设备升级到 V3.9.0 后自动切换为 V2 签名协议。因此手机先升级 App 不会失去对旧设备的控制。
-> 但旧 App v1.2.7 及以前不认识签名协议，设备升到 V3.9.0 后它无法开门/管理，请务必让手机先升级 App。
+> 1. 先配置 Secret `CMD_MASTER_KEY`（64 位十六进制随机串）并发布 **App v1.3.1**，让手机先升级；
+> 2. 再发布 **固件 V3.9.1**，然后在 App 设置页给设备升级。
+> **兼容说明**：App v1.3.1 会自动识别设备固件——设备还是 V3.8.x 时自动使用旧版明文协议（功能不受影响），
+> 设备升级到 V3.9.1 后自动切换为 V2 签名协议。因此手机先升级 App 不会失去对旧设备的控制。
+> 若之前装过过渡版 App v1.3.0 或设备已升到过渡版 V3.9.0（当时用公开默认密钥编译）：App v1.3.1 会自动识别 V3.9.0 并用默认密钥签名，把它 OTA 到 V3.9.1；重启后自动切回 Secret 密钥，无需 USB。
+> 但旧 App v1.2.7 及以前不认识签名协议，设备升到 V3.9.1 后它无法开门/管理，请务必让手机先升级 App。
 > 若暂时还有旧手机没升级，可把 `firmware/main/app_config.h` 的 `APP_ALLOW_LEGACY_CMDS` 保持为 `1`（兼容仅带密码校验的旧指令，明文开门/指纹写入/OTA 仍然拒绝）；全部升级后改成 `0`。
 
 ---
@@ -109,7 +110,7 @@ git push -u origin main
 
 ## 三、以后怎么发新固件（日常，3 步）
 
-> 前提：你已经装好了 **App v1.3.0**、设备已经升到 **V3.9.0**（这两个的地址都已指向 `release` 标签），并且 GitHub Secret 里已配置好 `CMD_MASTER_KEY`。
+> 前提：你已经装好了 **App v1.3.1**、设备已经升到 **V3.9.1**（这两个的地址都已指向 `release` 标签），并且 GitHub Secret 里已配置好 `CMD_MASTER_KEY`。
 
 ### 步骤
 
@@ -120,7 +121,7 @@ git push -u origin main
    - `firmware/main/app_servo.c` → `APP_FW_VERSION`（决定 App 里显示的设备固件版本）
    - `firmware/main/main.c` → `FIRMWARE_VERSION`（决定设备开机横幅打印的版本）
    - `firmware/components/diag_log/diag_upload.c` → `#ifndef APP_DIAG_FW_VERSION` 下面的默认值（远程诊断日志里显示的版本）
-   - 四处都从 `V3.9.0` 改成 `V3.9.1`，分别提交（或一次性提交）。
+   - 四处都从 `V3.9.1` 改成 `V3.9.1`，分别提交（或一次性提交）。
    - ⚠️ 版本号必须比设备当前版本大，否则 App 不提示升级。
    - ✅ 不用担心漏改：编译时工作流会扫描整个固件，只要有任意一处版本号不一致就直接报红（提示"固件内存在与版本号不一致的字符串"）。
 3. **等编译**：去 `Actions` 看 `编译并发布固件`，等它变绿（约 3~5 分钟）。
@@ -133,7 +134,7 @@ git push -u origin main
 - 巴法云控制台手动发指令已改为签名协议，不再能用明文 `OTA_START` 触发，请统一用 App 升级。
 
 > 发版后建议等 1~2 分钟再让设备升级（给 jsDelivr 缓存全球生效留时间）。
-> V3.9.0 起启用了新固件健康确认与自动回滚：新固件首次启动后 180 秒内若仍连不上 Wi-Fi，会自动回滚到旧固件重启，避免升级变砖。
+> V3.9.1 起启用了新固件健康确认与自动回滚：新固件首次启动后 180 秒内若仍连不上 Wi-Fi，会自动回滚到旧固件重启，避免升级变砖。
 
 ---
 
@@ -143,9 +144,9 @@ git push -u origin main
    - 实际打进 APK 的是 `door_app/` 目录（Capacitor 的 `webDir` 指向它），所以**改完 `app/index.html` 必须同步一份到 `door_app/index.html`**；`sw.js`、`manifest.webmanifest` 同理。
    - 最简单的一条命令：`cp app/index.html door_app/index.html && cp app/sw.js door_app/sw.js && cp app/manifest.webmanifest door_app/manifest.webmanifest`
 2. **改版本号**（三处，保持一致）：
-   - `app/index.html` 里的 `const APP_VERSION = '1.3.0'` → 新版本号（同时同步到 `door_app/index.html`）
+   - `app/index.html` 里的 `const APP_VERSION = '1.3.1'` → 新版本号（同时同步到 `door_app/index.html`）
    - `app/android/app/build.gradle` 里 `versionCode` +1（如 20→21）、`versionName` 改成新版本号
-   - 改了页面资源时把 `sw.js` 里的 `CACHE = 'door-v20'` 版本号 +1（`app/sw.js` 与 `door_app/sw.js` 两份同步），避免 PWA 缓存旧页面
+   - 改了页面资源时把 `sw.js` 里的 `CACHE = 'door-v21'` 版本号 +1（`app/sw.js` 与 `door_app/sw.js` 两份同步），避免 PWA 缓存旧页面
    - ✅ 漏改也发不出去：工作流会先比对 `versionName`、`app/index.html`、`door_app/index.html` 三者的版本号，并且检查 `sw.js`、`manifest.webmanifest` 两份是否一致，不一致直接报红。
    - 工作流在打包前会把 `CMD_MASTER_KEY` 注入到构建用的 `door_app/index.html`（占位符 `__CMD_MASTER_KEY__` 仅在 CI 内存中替换，不提交回仓库）。
 3. **提交**到 main。
@@ -179,8 +180,8 @@ git push -u origin main
 | Actions 编译失败，日志提示缺少 Secrets | 没配全 Secret | 回「二.4」补全（含 `CMD_MASTER_KEY`） |
 | App 提示“等待 60 秒仍未收到回复”/指令无反应 | 固件和 App 的 `CMD_MASTER_KEY` 不一致，或 App 还是旧版 v1.2.7 | 确认两边使用同一个 Secret 后分别重新发布 App 和固件 |
 | App 提示“密码连续错误次数过多，已锁定” | 固件输错密码 5 次触发保护 | 等 60 秒后重试；忘记密码可用 USB 直刷并擦除 NVS |
-| 升级 App 后旧设备（V3.8.x）仍能操作吗 | App v1.3.0 自动识别旧固件并切到兼容模式 | 能正常开门/管理；在 App 设置页升级固件到 V3.9.0 后自动改用签名协议 |
-| 旧 App v1.2.7 在设备升级后没反应 | 旧 App 不会发 V2 签名，危险指令被新固件拒绝 | 先把手机 App 升级到 v1.3.0 |
+| 升级 App 后旧设备（V3.8.x）仍能操作吗 | App v1.3.1 自动识别旧固件并切到兼容模式 | 能正常开门/管理；在 App 设置页升级固件到 V3.9.1 后自动改用签名协议 |
+| 旧 App v1.2.7 在设备升级后没反应 | 旧 App 不会发 V2 签名，危险指令被新固件拒绝 | 先把手机 App 升级到 v1.3.1 |
 | Actions 固件编译失败 | 代码有语法错 | 看日志具体哪行，修代码 |
 | 编译成功但设备拉不到固件 | jsDelivr 缓存没刷新 / 仓库不是 Public | 确认仓库 Public；等 2 分钟；或在 Actions 最后一步看 purge 是否成功 |
 | App 不提示新固件 | `version.json` 的 version 没比设备大 | 改大版本号重新发 |

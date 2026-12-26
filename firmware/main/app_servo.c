@@ -67,7 +67,7 @@ typedef enum {
 /* 退出诊断模式：App 离开诊断页时发，立刻停止往 servo004 推日志 */
 #define DIAG_OFF_CMD           "DIAG_OFF"
 /* 固件版本号：改代码时同步改这里，App 会显示出来 */
-#define APP_FW_VERSION         "V3.9.0"
+#define APP_FW_VERSION         "V3.9.1"
 
 typedef struct {
     servo_cmd_type_t type;
@@ -1469,7 +1469,7 @@ static void on_bemfa_message(const char *topic, const char *data, int data_len)
         return;
     }
 
-    /* --- 1. 新版签名指令（App v1.3.0+） --- */
+    /* --- 1. 新版签名指令（App v1.3.0+，当前 v1.3.1） --- */
     if (data_len >= 3 && memcmp(data, "V2:", 3) == 0) {
         char cmd[32];
         char payload[320];

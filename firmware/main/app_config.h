@@ -76,7 +76,7 @@
 /*
  * 兼容开关：1 = 仍接受旧版明文指令（仅限已带设置密码保护的 AUTH/CFG/PWD/诊断/查询；
  * 旧版明文 on/off 开门、FP_ENROLL/FP_DEL/FP_CLEAR、OTA_START 一律拒绝）。
- * 所有用户升级到 App v1.3.0 后，建议改成 0 彻底关闭旧协议。
+ * 所有用户升级到 App v1.3.1 后，建议改成 0 彻底关闭旧协议。
  */
 #ifndef APP_ALLOW_LEGACY_CMDS
 #define APP_ALLOW_LEGACY_CMDS 1
@@ -154,4 +154,4 @@
 #define APP_BEMFA_TOPIC_LOG       "servo004"
 /* 飞书自定义机器人 webhook 前缀（实际地址由 App 写入 NVS，不硬编码） */
 #define APP_DIAG_WEBHOOK_PREFIX   "https://open.feishu.cn/open-apis/bot/v2/hook/"
-#define APP_DIAG_FW_VERSION       "V3.9.0"
+#define APP_DIAG_FW_VERSION       "V3.9.1"
