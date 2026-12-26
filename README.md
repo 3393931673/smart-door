@@ -109,7 +109,7 @@ git push -u origin main
 
 ## 三、以后怎么发新固件（日常，3 步）
 
-> 前提：你已经装好了 **App v1.3.0**、设备已经升到 **V3.9.0**（这两个的地址都已指向 `release` 分支），并且 GitHub Secret 里已配置好 `CMD_MASTER_KEY`。
+> 前提：你已经装好了 **App v1.3.0**、设备已经升到 **V3.9.0**（这两个的地址都已指向 `release` 标签），并且 GitHub Secret 里已配置好 `CMD_MASTER_KEY`。
 
 ### 步骤
 
