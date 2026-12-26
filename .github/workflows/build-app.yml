@@ -219,7 +219,22 @@ jobs:
 
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
       - name: 发布 release 标签并刷新 CDN
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # 同时触发两条流水线时，只由固件流水线发布标签并 purge，App 流水线跳过，
+          # 避免两边并发删建标签、重复 purge 触发 jsDelivr 限流（限流后 CDN 会长时间返回旧清单）。
+          OTHER="编译并发布固件"
+          SHA="${{ github.sha }}"
+          OTHER_RUN=$(curl -sS -m 20 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs?head_sha=$SHA&per_page=50" \
+            | OTHER="$OTHER" python3 -c "import sys,os,json,datetime; r=json.load(sys.stdin).get('workflow_runs',[]); n=datetime.datetime.now(datetime.timezone.utc); m=[x for x in r if x.get('name')==os.environ['OTHER'] and (n-datetime.datetime.fromisoformat(x['created_at'].replace('Z','+00:00'))).total_seconds()<1200]; print('yes' if m else 'no')" 2>/dev/null || echo retry)
+          if [ "$OTHER_RUN" = "yes" ]; then
+            echo "本次同时触发了固件流水线：由固件流水线统一发布 release 标签并刷新 CDN，本流水线跳过重复 purge，仅做校验"
+            exit 0
+          fi
           # 固件和 App 两个工作流会同时提交产物、同时移动 release 标签。
           # 谁先跑完谁先打标签，标签就会停在“另一个还没推完”的中间提交上，
           # jsDelivr 于是长期返回旧版本的 version.json / app_version.json。
@@ -266,8 +281,16 @@ jobs:
           EXPECT="${{ steps.ver.outputs.version }}"
           EXPECT_SHA=$(sha256sum smartdoor-latest.apk | awk '{print $1}')
           BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
-          OK=0
           for i in $(seq 1 12); do
+            git fetch origin main --force --quiet 2>/dev/null || true
+            TARGET=$(git rev-parse origin/main 2>/dev/null || true)
+            TAG=$(git ls-remote origin refs/tags/release 2>/dev/null | awk '{print $1}')
+            echo "等待 release 标签指向最新 main：tag=${TAG:-<空>} main=${TARGET:-<空>}"
+            if [ -n "$TARGET" ] && [ "$TAG" = "$TARGET" ]; then break; fi
+            sleep 10
+          done
+          OK=0
+          for i in $(seq 1 20); do
             T=$(date +%s%N)
             MAN=$(curl -sS -m 30 "$BASE/app_version.json?t=$T" 2>/dev/null || true)
             VER=$(printf '%s' "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
@@ -281,11 +304,11 @@ jobs:
               OK=1
               break
             fi
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/app_version.json" >/dev/null 2>&1 || true
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/smartdoor-latest.apk" >/dev/null 2>&1 || true
+            # 不要在这里循环 purge：jsDelivr 对同一路径的 purge 有频率限制，
+            # 连续 purge 会被 throttled 几十分钟，反而导致 CDN 一直是旧缓存。
             sleep 15
           done
           if [ "$OK" != "1" ]; then
-            echo "::error::jsDelivr 仍返回旧 app_version.json 或 APK SHA-256 不一致，其他手机收不到/装不上新版本"
+            echo "::error::jsDelivr 仍返回旧 app_version.json 或 APK SHA-256 不一致（缓存尚未刷新/被限流），请稍后手动 purge 一次并重新校验"
             exit 1
           fi

@@ -231,8 +231,16 @@ jobs:
           EXPECT="${{ steps.ver.outputs.version }}"
           EXPECT_SHA=$(sha256sum firmware.bin | awk '{print $1}')
           BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
-          OK=0
           for i in $(seq 1 12); do
+            git fetch origin main --force --quiet 2>/dev/null || true
+            TARGET=$(git rev-parse origin/main 2>/dev/null || true)
+            TAG=$(git ls-remote origin refs/tags/release 2>/dev/null | awk '{print $1}')
+            echo "等待 release 标签指向最新 main：tag=${TAG:-<空>} main=${TARGET:-<空>}"
+            if [ -n "$TARGET" ] && [ "$TAG" = "$TARGET" ]; then break; fi
+            sleep 10
+          done
+          OK=0
+          for i in $(seq 1 20); do
             T=$(date +%s%N)
             MAN=$(curl -sS -m 30 "$BASE/version.json?t=$T" 2>/dev/null || true)
             VER=$(printf '%s' "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
@@ -246,11 +254,11 @@ jobs:
               OK=1
               break
             fi
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/version.json" >/dev/null 2>&1 || true
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/firmware.bin" >/dev/null 2>&1 || true
+            # 不要在这里循环 purge：jsDelivr 对同一路径的 purge 有频率限制，
+            # 连续 purge 会被 throttled 几十分钟，反而导致 CDN 一直是旧缓存。
             sleep 15
           done
           if [ "$OK" != "1" ]; then
-            echo "::error::jsDelivr 仍返回旧 version.json 或固件 SHA-256 不一致，设备会升级失败"
+            echo "::error::jsDelivr 仍返回旧 version.json 或固件 SHA-256 不一致（缓存尚未刷新/被限流），请稍后手动 purge 一次并重新校验"
             exit 1
           fi
