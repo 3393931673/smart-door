@@ -1,7 +1,8 @@
 {
   "version": "3.9.0",
   "file": "firmware.bin",
-  "sha256": "6174cba73c49e0175c6de3f0f295a6d65703e56f1262e43c5e6b3273aec31215",
-  "notes": "自动编译发布：ci: 固化发布流程（配套流水线门禁、CDN 清单/文件 SHA 校验、各自路径触发、密钥 Secret 就绪）",
+  "sha256": "db1722d84a16eb91dfc24bac3f6caca605441b24d3c9695ca9001312b009a2c5",
+  "build_sha": "84616093e63ef41519f72debbd83e67790ef956d",
+  "notes": "自动编译发布：ci: 修复配套流水线门禁死锁，改用双清单 build_sha 就绪判定",
   "release_date": "2026-12-26"
 }
