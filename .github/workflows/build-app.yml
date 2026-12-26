@@ -6,11 +6,12 @@ on:
     paths:
       - 'app/**'
       - 'door_app/**'
-      - '.github/**'
+      - '.github/workflows/build-app.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: app-release-${{ github.ref }}
@@ -140,14 +141,17 @@ jobs:
         run: |
           MSG="${{ github.event.head_commit.message }}"
           [ -z "$MSG" ] && MSG="手动触发"
+          APK_SHA=$(sha256sum smartdoor-latest.apk | awk '{print $1}')
           # 用 python 生成 JSON，避免提交信息里的换行/引号导致清单非法、App 解析失败
-          python3 - "$MSG" "${{ steps.ver.outputs.version }}" > app_version.json <<'PY'
+          # 附带 APK SHA-256，供发布校验与后续排查使用（旧版 App 会忽略多余字段）
+          python3 - "$MSG" "${{ steps.ver.outputs.version }}" "$APK_SHA" > app_version.json <<'PY'
           import json, sys, datetime
           msg = (sys.argv[1] or "").strip()
           first = msg.splitlines()[0] if msg else "手动触发"
           doc = {
               "version": sys.argv[2],
               "file": "smartdoor-latest.apk",
+              "sha256": sys.argv[3],
               "notes": "自动编译发布：" + first[:200],
               "release_date": datetime.date.today().isoformat(),
           }
@@ -174,6 +178,38 @@ jobs:
             done
             [ "$ok" = "1" ] || { echo "::error::产物推送失败"; exit 1; }
           fi
+
+      # 同一次 push 可能同时触发固件和 App 两条流水线。
+      # 如果其中一条还没跑完，先不要移动 release 标签，否则 CDN 上会出现
+      # “新 App + 旧固件”或“新固件 + 旧 App”的错配（尤其换指令密钥时会导致开不了门）。
+      - name: 等待同一提交的配套流水线完成
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OTHER="编译并发布固件"
+          SHA="${{ github.sha }}"
+          for i in $(seq 1 90); do
+            STATUS=$(curl -sS -m 20 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runs?head_sha=$SHA&per_page=50" \
+              | OTHER="$OTHER" python3 -c "import sys,os,json,datetime; r=json.load(sys.stdin).get('workflow_runs',[]); n=datetime.datetime.now(datetime.timezone.utc); m=sorted([x for x in r if x.get('name')==os.environ['OTHER'] and (n-datetime.datetime.fromisoformat(x['created_at'].replace('Z','+00:00'))).total_seconds()<1200], key=lambda x:x.get('created_at','')); x=m[-1] if m else None; print('none' if x is None else ('done:'+str(x.get('conclusion')) if x.get('status')=='completed' else 'waiting:'+str(x.get('status'))))" 2>/dev/null || echo retry)
+            echo "第 $i 次：配套流水线 [$OTHER] -> $STATUS"
+            case "$STATUS" in
+              none)
+                echo "本次提交未触发另一条流水线，继续发布"; break ;;
+              done:success)
+                echo "另一条流水线已成功完成"; break ;;
+              done:*)
+                echo "::error::配套流水线未成功（$STATUS），本次不移动 release 标签，避免两端版本错配"
+                exit 1 ;;
+              *)
+                if [ "$i" = "90" ]; then
+                  echo "::error::等待配套流水线超时"; exit 1
+                fi
+                sleep 10 ;;
+            esac
+          done
 
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
       - name: 发布 release 标签并刷新 CDN
@@ -216,25 +252,34 @@ jobs:
             echo
           done
 
-      # purge 是否生效必须校验：jsDelivr 可能一直返回旧清单，以前用 || true 会静默吞掉
-      - name: 校验 CDN 已刷新
+      # purge 是否生效必须校验：jsDelivr 可能一直返回旧清单，且清单和 APK 可能短时间来自不同缓存版本
+      # 这里把 APK 本体一起下载比对 SHA-256，确保手机拿到的清单与安装包严格一致
+      - name: 校验 CDN 已刷新且清单与 APK 一致
         run: |
           REPO="${{ github.repository }}"
           EXPECT="${{ steps.ver.outputs.version }}"
+          EXPECT_SHA=$(sha256sum smartdoor-latest.apk | awk '{print $1}')
           BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
-          for i in 1 2 3 4 5 6; do
-            VER=$(curl -sS -m 20 "$BASE/app_version.json?t=$(date +%s%N)" \
-              | python3 -c "import sys,json;print(json.load(sys.stdin)['version'])" 2>/dev/null || true)
-            HTTP=$(curl -sS -m 20 -o /dev/null -w "%{http_code}" "$BASE/smartdoor-latest.apk?t=$(date +%s%N)")
-            echo "第 $i 次：CDN app_version.json -> ${VER:-<空>}（期望 $EXPECT），apk HTTP $HTTP"
-            if [ "$VER" = "$EXPECT" ] && [ "$HTTP" = "200" ]; then
-              echo "CDN 已刷新"
-              exit 0
+          OK=0
+          for i in $(seq 1 12); do
+            T=$(date +%s%N)
+            MAN=$(curl -sS -m 30 "$BASE/app_version.json?t=$T" 2>/dev/null || true)
+            VER=$(printf '%s' "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
+            SHA=$(printf '%s' "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            rm -f /tmp/cdn-app.apk
+            curl -sS -L -m 60 -o /tmp/cdn-app.apk "$BASE/smartdoor-latest.apk?t=$T" 2>/dev/null || true
+            DL_SHA=$(sha256sum /tmp/cdn-app.apk 2>/dev/null | awk '{print $1}')
+            echo "第 $i 次：CDN version=${VER:-<空>} manifest_sha=${SHA:0:12} file_sha=${DL_SHA:0:12}（期望 $EXPECT / ${EXPECT_SHA:0:12}）"
+            if [ "$VER" = "$EXPECT" ] && [ "$SHA" = "$EXPECT_SHA" ] && [ "$DL_SHA" = "$EXPECT_SHA" ]; then
+              echo "CDN 已刷新，清单与 APK SHA-256 一致"
+              OK=1
+              break
             fi
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" >/dev/null 2>&1 || true
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/app_version.json" >/dev/null 2>&1 || true
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/smartdoor-latest.apk" >/dev/null 2>&1 || true
-            sleep 10
+            sleep 15
           done
-          echo "::error::jsDelivr 仍返回旧 app_version.json，其他手机收不到新版本提示"
-          exit 1
+          if [ "$OK" != "1" ]; then
+            echo "::error::jsDelivr 仍返回旧 app_version.json 或 APK SHA-256 不一致，其他手机收不到/装不上新版本"
+            exit 1
+          fi

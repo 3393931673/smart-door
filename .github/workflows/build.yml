@@ -1,20 +1,22 @@
 name: 编译并发布固件
 
 # 触发条件：
-#   1. push 到 main，且改了 firmware/ 或 .github/ 下的文件；
+#   1. push 到 main，且改了 firmware/ 或本工作流文件；
 #   2. 手动触发（workflow_dispatch）。
 # 注意：发布产物 firmware.bin / version.json 放在仓库根目录，
 #       它们的变动不在 paths 里，所以 Actions 自动提交产物不会死循环触发。
+#       改 App 工作流不会再连带重编固件（避免一次提交产出两份不同的固件二进制）。
 on:
   push:
     branches: [main]
     paths:
       - 'firmware/**'
-      - '.github/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: fw-release-${{ github.ref }}
@@ -132,12 +134,44 @@ jobs:
             # 固件/App 两个工作流会同时提交产物，push 可能因并发被拒，重试即可
             ok=0
             for i in 1 2 3 4 5; do
-              git pull --rebase origin main || true
+              git pull --rebase --autostash origin main || true
               if git push origin main; then ok=1; break; fi
               echo "推送冲突，重试 $i"; sleep 3
             done
             [ "$ok" = "1" ] || { echo "::error::产物推送失败"; exit 1; }
           fi
+
+      # 同一次 push 可能同时触发固件和 App 两条流水线。
+      # 如果其中一条还没跑完，先不要移动 release 标签，否则 CDN 上会出现
+      # “新 App + 旧固件”或“新固件 + 旧 App”的错配（尤其换指令密钥时会导致开不了门）。
+      - name: 等待同一提交的配套流水线完成
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OTHER="编译并发布 App"
+          SHA="${{ github.sha }}"
+          for i in $(seq 1 90); do
+            STATUS=$(curl -sS -m 20 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runs?head_sha=$SHA&per_page=50" \
+              | OTHER="$OTHER" python3 -c "import sys,os,json,datetime; r=json.load(sys.stdin).get('workflow_runs',[]); n=datetime.datetime.now(datetime.timezone.utc); m=sorted([x for x in r if x.get('name')==os.environ['OTHER'] and (n-datetime.datetime.fromisoformat(x['created_at'].replace('Z','+00:00'))).total_seconds()<1200], key=lambda x:x.get('created_at','')); x=m[-1] if m else None; print('none' if x is None else ('done:'+str(x.get('conclusion')) if x.get('status')=='completed' else 'waiting:'+str(x.get('status'))))" 2>/dev/null || echo retry)
+            echo "第 $i 次：配套流水线 [$OTHER] -> $STATUS"
+            case "$STATUS" in
+              none)
+                echo "本次提交未触发另一条流水线，继续发布"; break ;;
+              done:success)
+                echo "另一条流水线已成功完成"; break ;;
+              done:*)
+                echo "::error::配套流水线未成功（$STATUS），本次不移动 release 标签，避免两端版本错配"
+                exit 1 ;;
+              *)
+                if [ "$i" = "90" ]; then
+                  echo "::error::等待配套流水线超时"; exit 1
+                fi
+                sleep 10 ;;
+            esac
+          done
 
       # 下载地址走 @release tag（分支 @main 的解析缓存最长 24h，purge 清不掉；tag 无此问题）。
       # 每次发版把 release tag 移到最新 commit，再 purge @release。
@@ -183,23 +217,34 @@ jobs:
           done
           echo "release 标签已重建并指向最新 main"
 
-      # purge 是否生效必须校验：jsDelivr 可能一直返回旧文件，以前用 || true 会静默吞掉
-      - name: 校验 CDN 已刷新
+      # purge 是否生效必须校验：jsDelivr 可能一直返回旧文件，且清单和二进制可能短时间来自不同缓存版本
+      # 这里连 firmware.bin 本体一起下载比对 SHA-256，确保手机/设备拿到的清单与固件严格一致
+      - name: 校验 CDN 已刷新且清单与固件一致
         run: |
           REPO="${{ github.repository }}"
           EXPECT="${{ steps.ver.outputs.version }}"
+          EXPECT_SHA=$(sha256sum firmware.bin | awk '{print $1}')
           BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
-          for i in 1 2 3 4 5 6; do
-            VER=$(curl -sS -m 20 "$BASE/version.json?t=$(date +%s%N)" \
-              | python3 -c "import sys,json;print(json.load(sys.stdin)['version'])" 2>/dev/null || true)
-            echo "第 $i 次：CDN version.json -> ${VER:-<空>}（期望 $EXPECT）"
-            if [ "$VER" = "$EXPECT" ]; then
-              echo "CDN 已刷新"
-              exit 0
+          OK=0
+          for i in $(seq 1 12); do
+            T=$(date +%s%N)
+            MAN=$(curl -sS -m 30 "$BASE/version.json?t=$T" 2>/dev/null || true)
+            VER=$(printf '%s' "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
+            SHA=$(printf '%s' "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            rm -f /tmp/cdn-fw.bin
+            curl -sS -L -m 60 -o /tmp/cdn-fw.bin "$BASE/firmware.bin?t=$T" 2>/dev/null || true
+            DL_SHA=$(sha256sum /tmp/cdn-fw.bin 2>/dev/null | awk '{print $1}')
+            echo "第 $i 次：CDN version=${VER:-<空>} manifest_sha=${SHA:0:12} file_sha=${DL_SHA:0:12}（期望 $EXPECT / ${EXPECT_SHA:0:12}）"
+            if [ "$VER" = "$EXPECT" ] && [ "$SHA" = "$EXPECT_SHA" ] && [ "$DL_SHA" = "$EXPECT_SHA" ]; then
+              echo "CDN 已刷新，清单与固件 SHA-256 一致"
+              OK=1
+              break
             fi
-            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" >/dev/null 2>&1 || true
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/version.json" >/dev/null 2>&1 || true
-            sleep 10
+            curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/firmware.bin" >/dev/null 2>&1 || true
+            sleep 15
           done
-          echo "::error::jsDelivr 仍返回旧 version.json，设备会一直显示已是最新、升不上去"
-          exit 1
+          if [ "$OK" != "1" ]; then
+            echo "::error::jsDelivr 仍返回旧 version.json 或固件 SHA-256 不一致，设备会升级失败"
+            exit 1
+          fi
