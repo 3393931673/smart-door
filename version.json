@@ -1,7 +1,7 @@
 {
   "version": "3.9.0",
   "file": "firmware.bin",
-  "sha256": "8cf7d29dccc3d4b25d9a2faa346c9537f14f5bf011b9d458b09dcf860e592346",
-  "notes": "自动编译发布：ci: 修复 App 产物提交与固件并发发布冲突（恢复注入文件并使用 autostash）",
-  "release_date": "2026-12-25"
+  "sha256": "6174cba73c49e0175c6de3f0f295a6d65703e56f1262e43c5e6b3273aec31215",
+  "notes": "自动编译发布：ci: 固化发布流程（配套流水线门禁、CDN 清单/文件 SHA 校验、各自路径触发、密钥 Secret 就绪）",
+  "release_date": "2026-12-26"
 }
