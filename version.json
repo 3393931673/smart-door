@@ -1,8 +1,8 @@
 {
-  "version": "3.9.0",
+  "version": "3.9.1",
   "file": "firmware.bin",
-  "sha256": "db1722d84a16eb91dfc24bac3f6caca605441b24d3c9695ca9001312b009a2c5",
-  "build_sha": "84616093e63ef41519f72debbd83e67790ef956d",
-  "notes": "自动编译发布：ci: 修复配套流水线门禁死锁，改用双清单 build_sha 就绪判定",
+  "sha256": "1bac89ba28f52d5c5b4f2564d67447dfcbd3f8371122d7f7a7770778ccb484c9",
+  "build_sha": "e16527b2fd28c59baf1763d9a3e32ca662d461e6",
+  "notes": "自动编译发布：v3.9.1/App1.3.1: 过渡版V3.9.0旧密钥兼容 + 版本号升级避免升级错配",
   "release_date": "2026-12-26"
 }
