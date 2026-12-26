@@ -1,0 +1,77 @@
+name: 刷新 CDN 缓存
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: '刷新原因（仅记录）'
+        required: false
+        default: '手动刷新'
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 刷新四个产物并校验 CDN 与 raw release 一致
+        run: |
+          REPO="3393931673/smart-door"
+          BASE="https://cdn.jsdelivr.net/gh/$REPO@release"
+          RAW="https://raw.githubusercontent.com/$REPO/release"
+          echo "原因：${{ inputs.reason }}"
+
+          echo "1) 等待 raw release 清单可读取"
+          for i in $(seq 1 20); do
+            RV=$(curl -sS -m 20 "$RAW/version.json?t=$(date +%s)" 2>/dev/null || true)
+            RS=$(printf '%s' "$RV" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            echo "第 $i 次：raw 固件 sha=${RS:0:12}"
+            [ -n "$RS" ] && break
+            sleep 15
+          done
+
+          echo "2) 每个路径只 purge 一次（避免 jsDelivr 限流）"
+          for f in firmware.bin version.json smartdoor-latest.apk app_version.json; do
+            echo "purge $f："
+            curl -sS -m 30 "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true
+            echo
+            sleep 2
+          done
+
+          echo "3) 轮询 CDN 是否与 raw release 一致"
+          OK=0
+          for i in $(seq 1 20); do
+            T=$(date +%s)
+            R_FW=$(curl -sS -m 20 "$RAW/version.json?t=$T" 2>/dev/null || true)
+            R_APP=$(curl -sS -m 20 "$RAW/app_version.json?t=$T" 2>/dev/null || true)
+            C_FW=$(curl -sS -m 20 "$BASE/version.json?t=$T" 2>/dev/null || true)
+            C_APP=$(curl -sS -m 20 "$BASE/app_version.json?t=$T" 2>/dev/null || true)
+
+            R_FW_SHA=$(printf '%s' "$R_FW" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            C_FW_SHA=$(printf '%s' "$C_FW" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            C_APP_SHA=$(printf '%s' "$C_APP" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            R_APP_SHA=$(printf '%s' "$R_APP" | python3 -c "import sys,json;print(json.load(sys.stdin).get('sha256',''))" 2>/dev/null || true)
+            C_FW_VER=$(printf '%s' "$C_FW" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
+            C_APP_VER=$(printf '%s' "$C_APP" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null || true)
+
+            rm -f /tmp/fw.bin /tmp/app.apk
+            curl -sS -L -m 90 -o /tmp/fw.bin "$BASE/firmware.bin?t=$T" 2>/dev/null || true
+            curl -sS -L -m 120 -o /tmp/app.apk "$BASE/smartdoor-latest.apk?t=$T" 2>/dev/null || true
+            FW_FILE_SHA=$(sha256sum /tmp/fw.bin 2>/dev/null | awk '{print $1}')
+            APP_FILE_SHA=$(sha256sum /tmp/app.apk 2>/dev/null | awk '{print $1}')
+
+            echo "第 $i 次：CDN 固件 ${C_FW_VER:-?}/${C_FW_SHA:0:12}/${FW_FILE_SHA:0:12} App ${C_APP_VER:-?}/${C_APP_SHA:0:12}/${APP_FILE_SHA:0:12}（raw 固件 ${R_FW_SHA:0:12} App ${R_APP_SHA:0:12}）"
+            if [ -n "$C_FW_SHA" ] && [ "$C_FW_SHA" = "$R_FW_SHA" ] && [ "$FW_FILE_SHA" = "$R_FW_SHA" ] \
+               && [ -n "$C_APP_SHA" ] && [ "$C_APP_SHA" = "$R_APP_SHA" ] && [ "$APP_FILE_SHA" = "$R_APP_SHA" ]; then
+              echo "CDN 四个产物已与 raw release 完全一致"
+              OK=1
+              break
+            fi
+            # 不在这里循环 purge，避免 jsDelivr 限流
+            sleep 15
+          done
+          if [ "$OK" != "1" ]; then
+            echo "::error::CDN 仍与 raw release 不一致；本轮只允许 purge 一次，请稍后（至少间隔 1 小时）重试本工作流"
+            exit 1
+          fi
