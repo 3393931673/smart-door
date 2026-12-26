@@ -1,8 +1,8 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "file": "smartdoor-latest.apk",
-  "sha256": "22ccc6c87a3d1d1fdf9d0a8a4172a014d37231e46c1843946536ee3e11207cbd",
-  "build_sha": "84616093e63ef41519f72debbd83e67790ef956d",
-  "notes": "自动编译发布：ci: 修复配套流水线门禁死锁，改用双清单 build_sha 就绪判定",
+  "sha256": "5000918778bc9d0cd6bf7ccecfad2cf2916b367d39ad439e2a5afa131efc80e5",
+  "build_sha": "e16527b2fd28c59baf1763d9a3e32ca662d461e6",
+  "notes": "自动编译发布：v3.9.1/App1.3.1: 过渡版V3.9.0旧密钥兼容 + 版本号升级避免升级错配",
   "release_date": "2026-12-26"
 }
