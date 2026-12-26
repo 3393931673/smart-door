@@ -1,8 +1,8 @@
 {
   "version": "3.9.1",
   "file": "firmware.bin",
-  "sha256": "7f26667c5a99fda074e90502b27fa197adfa27cf4cde185317653588b64e096b",
-  "build_sha": "ec41ec64c93cd95898e2eaf9cdf066af55ed6bee",
-  "notes": "自动编译发布：手动触发",
+  "sha256": "7f09acce58c16d9b4f73a7e53353508459e04cb574d95ef014625b2269c2a2c8",
+  "build_sha": "18d024a4d54e6323d09b03f6d13e5e2b351d4172",
+  "notes": "v3.9.1 正式版：新指令签名密钥 + 过渡版兼容（自动编译发布）",
   "release_date": "2026-12-26"
 }

@@ -2,7 +2,8 @@
   "version": "1.3.1",
   "file": "smartdoor-latest.apk",
   "sha256": "5000918778bc9d0cd6bf7ccecfad2cf2916b367d39ad439e2a5afa131efc80e5",
-  "build_sha": "ec41ec64c93cd95898e2eaf9cdf066af55ed6bee",
-  "notes": "自动编译发布：手动触发",
+  "build_sha": "18d024a4d54e6323d09b03f6d13e5e2b351d4172",
+  "url": "https://cdn.jsdelivr.net/gh/3393931673/smart-door@ffc0d71dbac363e1a875e5d3098154c48a57a6cd/smartdoor-latest.apk",
+  "notes": "v1.3.1：兼容 V3.9.0 过渡版、V3.8.x 旧固件；新增门禁动态显示",
   "release_date": "2026-12-26"
 }
