@@ -216,7 +216,8 @@ jobs:
           [ "$ok" = "1" ] || { echo "::error::release 标签发布失败"; exit 1; }
           REPO="${{ github.repository }}"
           curl -sS "https://purge.jsdelivr.net/gh/$REPO@release" || true
-          for f in firmware.bin version.json; do
+          # 同时触发两条流水线时 App 流水线会跳过发布/purge，由这里统一刷新全部四个文件
+          for f in firmware.bin version.json smartdoor-latest.apk app_version.json; do
             echo "purge @release/$f ..."
             curl -sS "https://purge.jsdelivr.net/gh/$REPO@release/$f" || true
             echo
