@@ -2,7 +2,7 @@
   "version": "1.3.1",
   "file": "smartdoor-latest.apk",
   "sha256": "5000918778bc9d0cd6bf7ccecfad2cf2916b367d39ad439e2a5afa131efc80e5",
-  "build_sha": "18d024a4d54e6323d09b03f6d13e5e2b351d4172",
-  "notes": "自动编译发布：ci: 双流水线只由固件端发布标签并 purge，移除校验循环里的重复 purge，避免 jsDelivr 限流",
+  "build_sha": "ec41ec64c93cd95898e2eaf9cdf066af55ed6bee",
+  "notes": "自动编译发布：手动触发",
   "release_date": "2026-12-26"
 }
